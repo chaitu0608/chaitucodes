@@ -42,6 +42,26 @@ The targeted planner/routing tests additionally prove duplicate IDs, cycles, mis
 
 Earlier acceptance evidence remains in [CHAITUCODES_TWO_BACKEND_VERIFICATION.md](./CHAITUCODES_TWO_BACKEND_VERIFICATION.md): an authenticated official Codex CLI and local `gemma4:latest` each completed a different automatically assigned engineering task, with 20.958 seconds of measured overlap, isolated workspaces and reviewable results. Its sequential replay failed on one task, so it does not prove a speedup. That report also documents the prior account/model usage and local fixture verification.
 
+## Real local task through the installed CLI
+
+The installed `~/.local/bin/chaitucodes` command ran one real engineering task in a disposable Git project using only local Ollama, with `--confidential`, `--isolated-workers` and `--budget no-new-api-billing`:
+
+- Mission: `4c303cf4-3b74-455c-918d-e039efe22fd0`; persisted mission state: `COMPLETED`.
+- Worker: `model:ollama:gemma4:latest`; task state: `COMPLETED`; CLI exit code: `0`; stderr was empty.
+- The worker created exactly `result.txt` in its isolated result workspace with the requested text, `ChaituCodes local worker verified`.
+- The original disposable project remained unchanged; no changes were merged or applied.
+- This was a one-task mission, so the router correctly used one worker. It proves local execution and result isolation through the installed command, not parallelism or a full project test run.
+- No hosted model, gateway credential, paid API or external test service was used.
+
+Reproduce from a disposable Git project with:
+
+```sh
+chaitucodes --workspace /path/to/disposable-project --isolated-workers --confidential --budget no-new-api-billing \
+  "Create result.txt with exactly the text ChaituCodes local worker verified. Do not change any other file."
+```
+
+The result remains isolated for review; the source project is not automatically modified.
+
 ## Provider readiness observed now
 
 `chaitucodes status` reported:
@@ -64,7 +84,7 @@ Earlier acceptance evidence remains in [CHAITUCODES_TWO_BACKEND_VERIFICATION.md]
 4. Complete A1/A2/D7/D8 and the clean-host/package/export gates before calling this a public release. The model catalog is not currently proven complete or freshly reachable across every gateway.
 5. Do not claim a performance improvement from the existing sequential comparison; it did not complete the same task set successfully.
 
-No source workspace was changed by the real local planning fixture, no hosted inference was made during this continuation, no paid API call was made, and no changes were applied to the original project by that fixture.
+The planner fixture was removed. The real local CLI worker wrote only inside its isolated disposable workspace, which was removed afterward; the original project was never changed. No hosted inference or paid API call was made during this continuation.
 
 ## Reference projects and design choices
 

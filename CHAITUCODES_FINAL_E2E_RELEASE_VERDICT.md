@@ -7,6 +7,7 @@
 | Area | Status | Evidence |
 | --- | --- | --- |
 | Prompt-first terminal UX | PASS | Installed `chaitucodes` opens the existing five-tab task screen; `status` and help run cleanly; no task starts without user input. |
+| Real local CLI execution | PASS | Installed command completed a real `gemma4:latest` task in confidential, isolated, no-new-billing mode. It wrote only `result.txt` to the isolated result; the source fixture stayed untouched. |
 | Real broad planning | PASS for tested case | Local Ollama `gemma4:latest` produced two independent tasks with separate authorized files and valid edit tools through the native planner. See [end-to-end readiness](./CHAITUCODES_END_TO_END_READINESS.md#actual-local-model-planning-evidence). |
 | Provider-aware routing | PASS for tested policy | Codex/OpenCode/Antigravity CLI adapters now require remote opt-in and are marked remote-privacy-unknown; confidential and no-new-billing policy blocks them. Routing regressions pass. |
 | Distinct real backends | PASS | Earlier acceptance run: authenticated Codex CLI `gpt-6-luna` and local Ollama `gemma4:latest` completed different engineering tasks with 20.958 seconds measured overlap. |
@@ -22,7 +23,7 @@
 
 ChaituCodes does not dispatch every catalog entry to one repository. It discovers the available pool, filters by authenticated/task-verified access, task capability, privacy, current quota, cost policy and concurrency, then chooses only the useful workers for the DAG. Catalog presence, an installed CLI, or a successful login does not by itself prove a model can perform a task.
 
-Current local status: Ollama is reachable and `gemma4:latest` is installed; Codex CLI login is verified but this status check did not send inference; OpenCode and Antigravity are installed but login state is unverified; OpenRouter is not connected. Hosted CLI/model use remains opt-in with `--remote-workers`; confidential tasks remain local-only.
+Current local status: Ollama is reachable and `gemma4:latest` is installed and completed a local CLI task; Codex CLI login is verified but this status check did not send inference; OpenCode and Antigravity are installed but login state is unverified; OpenRouter is not connected. Hosted CLI/model use remains opt-in with `--remote-workers`; confidential tasks remain local-only.
 
 ## Remaining release blockers
 

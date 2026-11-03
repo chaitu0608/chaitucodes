@@ -75,16 +75,17 @@
         "reports/02-planning-routing-parallel.md#planning-behavior-and-repair",
         "reports/03-missions-and-terminal.md#scenario-evidence",
         "CHAITUCODES_TWO_BACKEND_VERIFICATION.md#task-dag-and-planner-evidence",
-        "CHAITUCODES_END_TO_END_READINESS.md#actual-local-model-planning-evidence"
+        "CHAITUCODES_END_TO_END_READINESS.md#actual-local-model-planning-evidence",
+        "CHAITUCODES_END_TO_END_READINESS.md#real-local-task-through-the-installed-cli"
       ],
       "provider_model_ids": [
         "codex-cli:gpt-6-luna",
         "ollama:gemma4:latest"
       ],
       "blocker_owner": null,
-      "notes": "Native TaskPlanner used local ollama/gemma4:latest to produce exactly two independent edit tasks with distinct authorized file ownership and valid tools. Zero repair attempts; JSON fallback was strictly validated. Deterministic tests also cover invalid plans and conservative fallback.",
-      "verified_at": "2026-11-03T09:48:26Z",
-      "timestamp": "2026-11-03T09:48:26Z"
+      "notes": "Native Ollama/Gemma planning generated and validated two independent, path-owned tasks; the installed CLI then ran a real local Gemma edit task through the engine, produced its isolated file result, and left the source project unchanged. Strict schema/semantic validation and deterministic invalid-plan fallbacks are covered by tests.",
+      "verified_at": "2026-11-03T10:00:08Z",
+      "timestamp": "2026-11-03T10:00:08Z"
     },
     {
       "id": "A4",
@@ -119,9 +120,9 @@
         "ollama:gemma4:latest"
       ],
       "blocker_owner": null,
-      "notes": "Two real independent tasks completed in isolated workspaces using distinct backends, with 20.958 seconds measured overlap. Successful parallel wall time was 190.906 seconds. The sequential replay failed before completing the docs task, so no speedup claim is made.",
-      "verified_at": "2026-11-03T08:57:22Z",
-      "timestamp": "2026-11-03T08:57:22Z"
+      "notes": "Two real independent tasks completed in isolated workspaces using distinct backends, with 20.958 seconds measured overlap. Successful parallel wall time was 190.906 seconds. The sequential replay failed before completing the docs task, so no speedup claim is made. A separate installed-CLI local-only run also completed one Gemma task in isolation with exit 0; it is not a speedup or parallelism measurement.",
+      "verified_at": "2026-11-03T10:00:08Z",
+      "timestamp": "2026-11-03T10:00:08Z"
     },
     {
       "id": "A5B",
@@ -173,9 +174,9 @@
         "ollama:gemma4:latest"
       ],
       "blocker_owner": null,
-      "notes": "The installed prompt-first CLI opens and exits cleanly; status/help and five-tab navigation are verified. Prior real two-backend evidence records actual worker panes, logs, assignments and completion; dashboard rendering and controls pass regressions.",
-      "verified_at": "2026-11-03T09:48:26Z",
-      "timestamp": "2026-11-03T09:48:26Z"
+      "notes": "Installed prompt-first CLI opens and exits cleanly; status/help expose five tabs and Connect Providers. A real local Gemma task completed through the installed command; prior two-backend Mission Control evidence shows live assignments/logs/results. UI controls and graph rendering pass deterministic regressions.",
+      "verified_at": "2026-11-03T10:00:08Z",
+      "timestamp": "2026-11-03T10:00:08Z"
     },
     {
       "id": "A8",
@@ -415,5 +416,5 @@
       "timestamp": "2026-11-02T22:48:25Z"
     }
   ],
-  "generated_at": "2026-11-03T09:48:26Z"
+  "generated_at": "2026-11-03T10:00:08Z"
 }
