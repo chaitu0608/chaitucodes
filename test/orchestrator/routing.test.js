@@ -85,6 +85,8 @@ test('one-file acceptance criteria remain bounded and skip unnecessary planner i
   assert.equal(plan.tasks.length, 1);
   assert.equal(plan.tasks[0].mode, 'edit');
   assert.equal(plan.tasks[0].readOnly, false);
+  assert.deepEqual(plan.tasks[0].contract.allowedPaths, ['src/slug.js']);
+  assert.deepEqual(plan.tasks[0].contract.fileOwnershipDomains, ['src/slug.js']);
 });
 
 test('sizes the fallback team to the objective and never plans edits for read-only requests', () => {

@@ -557,6 +557,7 @@ class TaskPlanner {
 
   createFallbackDAG(userPrompt, topology) {
     const shape = objectiveProfile(userPrompt);
+    const explicitlyAuthorizedPaths = explicitObjectiveFiles(userPrompt);
     const explicitWorkstreams = shape.intent === 'complex-edit' ? explicitFileWorkstreams(userPrompt) : null;
     const tasks = shape.intent === 'read-only' ? [
       {
@@ -584,7 +585,11 @@ class TaskPlanner {
       }
     ];
     for (const task of tasks) {
-      task.contract ||= normalizeTaskContract({}, { capability: task.capability, mode: task.mode, readOnly: task.readOnly, dependencies: task.dependencies });
+      const scopedFallback = task.mode === 'edit' && explicitlyAuthorizedPaths.length > 0 &&
+        ['implement-objective', 'execute-objective'].includes(task.id);
+      task.contract ||= normalizeTaskContract(scopedFallback
+        ? { allowedPaths: explicitlyAuthorizedPaths, fileOwnershipDomains: explicitlyAuthorizedPaths }
+        : {}, { capability: task.capability, mode: task.mode, readOnly: task.readOnly, dependencies: task.dependencies });
       task.contract.acceptanceCriteria = task.id === 'verify-change' ? ['Run a relevant project check and record its exact result.']
         : task.id === 'implement-objective' && objectiveProfile(userPrompt).intent === 'bounded-edit'
           ? ['Meet every explicit output and format constraint in the objective.', 'Use project-file evidence for existing behavior; do not invent missing commands or files.']
