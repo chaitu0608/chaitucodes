@@ -61,3 +61,10 @@ build/
 Thumbs.db
 *.log
 *.tmp
+
+# Safe source code for local credential handling is versioned; actual secret values stay in environment/Keychain.
+!orchestrator/provider_credentials.js
+!test/orchestrator/provider_credentials.test.js
+
+# Local routing telemetry may include project/task metadata; regenerate after checkout.
+ROUTING_EXPLANATIONS.jsonl

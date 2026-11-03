@@ -5,15 +5,17 @@
 
 const { execSync } = require('child_process');
 
+const COLOR_ENABLED = !Object.prototype.hasOwnProperty.call(process.env, 'NO_COLOR') && process.env.TERM !== 'dumb' && process.env.CHAITUCODES_PLAIN_TUI !== '1';
+const color = value => COLOR_ENABLED ? value : '';
 const C = {
-  reset: '\x1b[0m',
-  bold: '\x1b[1m',
-  dim: '\x1b[2m',
-  cyan: '\x1b[36m',
-  green: '\x1b[32m',
-  red: '\x1b[31m',
-  yellow: '\x1b[33m',
-  gray: '\x1b[90m'
+  reset: color('\x1b[0m'),
+  bold: color('\x1b[1m'),
+  dim: color('\x1b[2m'),
+  cyan: color('\x1b[36m'),
+  green: color('\x1b[32m'),
+  red: color('\x1b[31m'),
+  yellow: color('\x1b[33m'),
+  gray: color('\x1b[90m')
 };
 
 class DiffViewer {
