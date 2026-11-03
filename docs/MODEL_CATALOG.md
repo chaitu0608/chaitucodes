@@ -6,8 +6,8 @@ ChaituCodes treats the supplied model shortlist as routing preferences. It does 
 
 | Gateway | Discovery | Worker support | Cost treatment |
 | --- | --- | --- | --- |
-| OpenRouter | Live `/models` catalog | Catalog-confirmed tool models and the `openrouter/free` tool router | Free only for explicitly zero-priced entries or the free router; otherwise account-priced |
-| Kilo Gateway | Live public model catalog; API key is optional for its public/free route | Individual models only when catalog metadata confirms tools; `kilo-auto/free` is used for planning only | A model must be explicitly marked free; Auto Free can select upstream providers with different data policies |
+| OpenRouter | Live `/models` catalog | Catalog-confirmed tool models and the `openrouter/free` tool router | Free only for a provider-documented free variant or the free router; zero price alone is not evidence |
+| Kilo Gateway | Live public model catalog; API key is optional for its public/free route | Individual models only when catalog metadata confirms tools; `kilo-auto/free` is used for planning only | Free only for a provider-documented free variant or free route; Auto Free can select upstream providers with different data policies |
 | Groq | Live model catalog | Current chat models use the documented local tool-calling API; audio and moderation endpoints are excluded | Account quota/pricing; no blanket free claim |
 | Google AI Studio | Live Gemini model list | Only entries with explicit tool-support metadata | Model and account tier determine pricing/data handling |
 | Cloudflare Workers AI | Account model search API | Only entries with explicit tool-support metadata | Metered catalog; account free allocation is not treated as a per-model guarantee |
@@ -16,7 +16,31 @@ ChaituCodes treats the supplied model shortlist as routing preferences. It does 
 | NVIDIA Build / NIM | Shown as manual setup | Not enabled as an automatic worker until a model endpoint and tool contract can be verified | Trial access does not imply permanent free usage |
 | Local vLLM | Live OpenAI-compatible catalog at a loopback URL | Tool-capable local models | Local compute; the URL must resolve to localhost or loopback |
 
-OpenRouter and Kilo catalogs change over time. The CLI evaluates the current response on each catalog query or opted-in orchestration run. The model names, model IDs, context sizes, tool support, and free prices shown by providers can change after discovery.
+OpenRouter and Kilo catalogs change over time. The CLI evaluates the current response on each catalog query or opted-in orchestration run. The model names, model IDs, context sizes, tool support, and free prices shown by providers can change after discovery. Catalog metadata is not proof that a model can complete a task. Unknown price, health, context, privacy, or tool capability stays unknown until evidence is available.
+
+## Model registry commands
+
+The existing `chaitucodes models` command remains the live catalog view. These additional commands operate on a local, owner-only metadata snapshot:
+
+```sh
+chaitucodes models sync
+chaitucodes models sync --provider kilo
+chaitucodes models list --search nemotron --filter coding --limit 50
+chaitucodes models report --format json
+chaitucodes models health
+chaitucodes --remote-workers models probe --model kilo:EXACT_MODEL_ID --tier free --max-requests 1 --confirm --accept-remote-privacy
+chaitucodes mission explain-routing MISSION_ID
+```
+
+`models sync` fetches catalog metadata only. It sends no project objective, prompt, or source file, and makes no inference call. Provider-specific catalog sync may require credentials and can return incomplete data when a provider is unconfigured or unavailable. Exact endpoint identity includes both provider and model ID. Snapshots retain withdrawn/stale records for comparison and mark old catalog or inference evidence stale; they do not turn old records into current availability.
+
+`models health` reads previously recorded probe evidence and makes no request. `models probe` is a separate, explicit remote synthetic inference operation. It requires exact cached IDs, a provider-documented free chat model, `--confirm`, `--remote-workers`, and `--accept-remote-privacy`; it is capped at five sequential requests and eight output tokens per request, with no fallback. The probe is not run automatically by catalog sync or orchestration. Provider quota, logging, and data handling still apply.
+
+In the existing five-tab TUI, press `M` on the Launcher tab to browse the cached Model Hub. Up/Down selects an endpoint, Left/Right changes pages, `F` cycles access/capability filters, `P` cycles providers, and `/` searches. This view reads the local snapshot only; use `chaitucodes models sync` to refresh it deliberately.
+
+Routing uses typed task profiles and hard policy filters before ranking candidates. Free-only routing requires explicit free-variant evidence, not a zero price field by itself. Hosted workers require `--remote-workers`; confidential tasks remain local. A recorded synthetic chat probe establishes only that a bounded chat request succeeded at that time; it does not prove tool use, code quality, or task success. Each task's bounded routing explanation can be read with `mission explain-routing`.
+
+Task contracts carry required tools, allowed paths, dependencies, privacy class, acceptance criteria, and timeout. `allowedPaths` are literal relative file/directory scopes, not glob patterns. The scheduler does not automatically retry tasks based on `maxRetries`; this avoids repeating tasks with uncertain effects. Reassignment or retry remains an explicit operator action.
 
 ## Shortlist handling
 
@@ -36,7 +60,9 @@ Use `--confidential` to keep task routing local. It excludes account CLI and hos
 
 ## Configuration
 
-Set provider credentials in the shell environment; the CLI does not load or print `.env` files. The recognized variables are:
+Run `chaitucodes setup` in an interactive macOS Terminal for guided onboarding. It detects installed coding agents and the local Ollama service, offers the supported hosted gateways, and lets you skip any provider. For selected providers, macOS Keychain asks for each credential without placing the value in a shell command, environment file, project file, or chat. Setup performs presence/auth checks only; it makes no inference calls. Saved credentials are loaded into the CLI process when routing or syncing catalogs, and environment variables take precedence. The CLI removes gateway credentials before starting coding-agent CLI subprocesses.
+
+The recognized environment variables (for non-macOS setups or existing shell-managed secrets) are:
 
 - OpenRouter: `OPENROUTER_API_KEY`
 - Kilo: `KILO_API_KEY` (optional for public catalog/free routing)
@@ -48,7 +74,9 @@ Set provider credentials in the shell environment; the CLI does not load or prin
 - NVIDIA Build: `NVIDIA_API_KEY` or `NVIDIA_NIM_API_KEY` (manual setup only)
 - Local vLLM: `VLLM_BASE_URL`, for example `http://127.0.0.1:8000/v1`
 
-Keep keys in your secret manager or shell profile with appropriate permissions. Do not paste them into a task prompt. The CLI never rotates accounts or reuses browser/session tokens.
+Kilo supports anonymous public catalog/free routing, so it can be used without saving a key. Local vLLM is configured through `VLLM_BASE_URL`; Ollama is detected directly. On systems without macOS Keychain, use the operating system's secret manager or environment variables; the wizard fails closed and never writes a plaintext credential file. The CLI never rotates accounts or reuses browser/session tokens.
+
+After setup, use `chaitucodes models sync` to update catalog metadata. This does not send inference requests. Hosted models are still excluded from task routing unless the run explicitly includes `--remote-workers`; `--confidential` continues to force local routing.
 
 ## References
 

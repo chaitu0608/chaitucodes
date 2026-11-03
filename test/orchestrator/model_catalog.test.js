@@ -10,10 +10,12 @@ test('model shortlist is preference metadata and live catalogs determine availab
   const env = { OPENROUTER_API_KEY: 'test-secret' };
   const gateways = await discoverGateways({
     env,
+    providerIds: ['openrouter'],
     fetchImpl: async url => {
       assert.equal(url, 'https://openrouter.ai/api/v1/models');
       return { ok: true, json: async () => ({ data: [
         { id: 'cohere/north-mini-code', name: 'Cohere North Mini Code', supported_parameters: ['tools'], pricing: { prompt: '0', completion: '0' }, context_length: 131072 },
+        { id: 'cohere/north-mini-code:free', name: 'Cohere North Mini Code Free', supported_parameters: ['tools'], pricing: { prompt: '0', completion: '0' }, context_length: 131072 },
         { id: 'nvidia/llama-nemotron-rerank-vl', name: 'Llama Nemotron Rerank VL', supported_parameters: ['tools'] },
         { id: 'nvidia/nemotron-3-nano-omni', name: 'NVIDIA Nemotron 3 Nano Omni', supported_parameters: ['tools'] },
         { id: 'thinking-machines/inkling-small', name: 'Thinking Machines Inkling Small', supported_parameters: ['tools'] },
@@ -25,9 +27,11 @@ test('model shortlist is preference metadata and live catalogs determine availab
   assert.equal(openrouter.status, 'available');
   assert.equal(JSON.stringify(gateways).includes('test-secret'), false);
   assert.equal(openrouter.models[0].preference.name, 'Cohere North Mini Code');
-  assert.equal(openrouter.models[0].free, true);
-  assert.equal(openrouter.models[1].supportsRerank, true);
-  assert.equal(openrouter.models[3].preference.name, 'Thinking Machines Inkling Small');
+  assert.equal(openrouter.models[0].free, false, 'zero catalog price alone is not free-tier proof');
+  assert.equal(openrouter.models[1].free, true, 'an explicit provider free variant is classified separately');
+  assert.equal(openrouter.models[1].freeEligibility, 'provider-documented-free-variant');
+  assert.equal(openrouter.models[2].supportsRerank, true);
+  assert.equal(openrouter.models[4].preference.name, 'Thinking Machines Inkling Small');
   assert.equal(hasToolSupport({ providers: [{ supports_tools: true }, { supports_tools: false }] }), false);
 
   const workers = modelWorkerRecords(gateways);
@@ -49,8 +53,9 @@ test('unconfigured providers are not contacted; Kilo listing is anonymous and dy
     seen.push({ url, headers: options.headers });
     return { ok: true, json: async () => ({ data: [{ id: 'tool-model', supported_parameters: ['tools'] }] }) };
   } });
-  assert.deepEqual(seen.map(call => call.url), ['https://ai-gateway.kilo.ai/api/v1/models']);
-  assert.equal(seen[0].headers.authorization, undefined);
+  assert.deepEqual(seen.filter(call => String(call.url).startsWith('https://')).map(call => call.url), ['https://ai-gateway.kilo.ai/api/v1/models']);
+  assert.equal(seen.find(call => String(call.url).startsWith('https://')).headers.authorization, undefined);
+  assert.ok(seen.some(call => String(call.url).startsWith('http://127.0.0.1:11434/')));
   assert.equal(gateways.find(gateway => gateway.id === 'groq').status, 'unconfigured');
   assert.equal(gateways.find(gateway => gateway.id === 'kilo').models[0].id, 'tool-model');
 });
@@ -68,6 +73,7 @@ test('Cloudflare requires its account and token before catalog discovery', async
   let auth = '';
   const gateways = await discoverGateways({
     env: { CLOUDFLARE_API_TOKEN: 'token-hidden', CLOUDFLARE_ACCOUNT_ID: 'account-123' },
+    providerIds: ['cloudflare'],
     fetchImpl: async (url, options) => {
       requestedUrl = url;
       auth = options.headers.authorization;

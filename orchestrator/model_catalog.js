@@ -31,7 +31,7 @@ const GATEWAYS = [
   {
     id: 'openrouter', label: 'OpenRouter', envKeys: ['OPENROUTER_API_KEY'],
     baseUrl: 'https://openrouter.ai/api/v1', modelsUrl: 'https://openrouter.ai/api/v1/models',
-    costClass: 'account', freeRoute: 'openrouter/free', privacy: 'hosted; upstream provider policies vary'
+    costClass: 'account', priceUnit: 'usd-per-token', freeRoute: 'openrouter/free', privacy: 'hosted; upstream provider policies vary'
   },
   {
     id: 'kilo', label: 'Kilo Gateway', envKeys: ['KILO_API_KEY'], optionalAuth: true,
@@ -71,8 +71,18 @@ const GATEWAYS = [
   {
     id: 'vllm', label: 'Local vLLM', envKeys: [],
     costClass: 'local', catalogKind: 'openai-local', privacy: 'local endpoint; user-managed hardware and models'
+  },
+  {
+    id: 'ollama', label: 'Ollama Local', envKeys: [],
+    costClass: 'local', catalogKind: 'ollama', privacy: 'local endpoint; user-managed hardware and models'
   }
 ];
+
+const CATALOG_PAGE_SIZE = 100;
+const MAX_CATALOG_PAGES = 100;
+const MAX_MODELS_PER_GATEWAY = 20000;
+const MAX_OLLAMA_CAPABILITY_SCANS = 512;
+const OLLAMA_SHOW_CONCURRENCY = 4;
 
 function firstEnv(env, names) {
   for (const name of names || []) if (env[name]) return { name, value: env[name] };
@@ -132,17 +142,32 @@ function normalizeModel(raw, gateway) {
   const name = String(raw.name || raw.displayName || raw.label || id).replace(/^models\//, '').slice(0, 160);
   const description = String(raw.description || raw.summary || '').slice(0, 512);
   const pricing = raw.pricing || raw.price || {};
-  const inputPrice = firstPrice({ pricing, raw }, ['pricing.prompt', 'pricing.input', 'pricing.inputToken', 'raw.input_price', 'raw.inputPrice']);
-  const outputPrice = firstPrice({ pricing, raw }, ['pricing.completion', 'pricing.output', 'pricing.outputToken', 'raw.output_price', 'raw.outputPrice']);
-  const free = raw.free === true || raw.is_free === true || raw.isFree === true ||
-    (inputPrice === 0 && outputPrice === 0) || /:free$/i.test(id);
-  const modalities = raw.architecture?.input_modalities || raw.input_modalities || raw.modalities || [];
+  const inputPrice = firstPrice({ pricing, raw }, ['pricing.prompt', 'pricing.input', 'pricing.inputToken', 'pricing.input_per_million', 'raw.input_price', 'raw.inputPrice']);
+  const outputPrice = firstPrice({ pricing, raw }, ['pricing.completion', 'pricing.output', 'pricing.outputToken', 'pricing.output_per_million', 'raw.output_price', 'raw.outputPrice']);
+  const explicitFreeLabel = raw.free === true || raw.is_free === true || raw.isFree === true || /:free$/i.test(id);
+  const providerDocumentedFreeVariant = explicitFreeLabel && ['kilo', 'openrouter'].includes(gateway.id);
+  // A $0 catalog price is not, by itself, proof of free access or billing eligibility.
+  const free = providerDocumentedFreeVariant;
+  const rawModalities = raw.architecture?.input_modalities || raw.input_modalities || raw.modalities || [];
+  const modalities = Array.isArray(rawModalities) ? rawModalities : typeof rawModalities === 'string' ? [rawModalities] : [];
   const contextLength = Number(raw.context_length || raw.contextLength || raw.max_context_length || raw.inputTokenLimit || raw.context_window || 0) || null;
   const preference = matchPreference({ id, name, description });
   const supportsTools = hasToolSupport(raw, gateway);
   const task = String(raw.task || raw.task_type || raw.pipeline_tag || '').toLowerCase();
   const isReranker = /rerank|re-ranking/.test(task + ' ' + id + ' ' + name);
   const isVision = modalities.some?.(item => /image|video|audio/i.test(String(item))) || /vision|\bvl\b|omni|multimodal/i.test(`${id} ${name} ${description}`);
+  const endpointScope = `${task} ${id} ${name} ${description}`.toLowerCase();
+  const advertisedEndpoint = String(raw.supported_endpoint_type || raw.endpoint_type || raw.endpointType || '').toLowerCase();
+  const endpointType = isReranker || /rerank/.test(advertisedEndpoint) ? 'rerank'
+    : /embed/.test(advertisedEndpoint) || /embed|embedding/.test(endpointScope) ? 'embedding'
+      : /audio|speech/.test(advertisedEndpoint) || /speech|transcri|text-to-speech|whisper|audio/.test(endpointScope) ? 'audio'
+        : /image/.test(advertisedEndpoint) || /image-generation|text-to-image|image-to-image/.test(endpointScope) ? 'image'
+          : /chat|completion|responses/.test(advertisedEndpoint) || supportsTools || /chat|conversational|text[\s_-]?generation|text[\s_-]?completion|generatecontent/.test(endpointScope) ? 'chat' : 'unknown';
+  const explicitlyAdvertisedTools = raw.supported_parameters || raw.supportedParameters || raw.capabilities || raw.features ||
+    raw.supports_tools === true || raw.supportsTools === true || raw.tool_calling === true || raw.function_calling === true;
+  const toolSupportEvidence = supportsTools ? String(raw.toolSupportEvidence || (explicitlyAdvertisedTools ? 'catalog-advertised' : 'provider-contract')).slice(0, 80) : String(raw.toolSupportEvidence || 'unknown').slice(0, 80);
+  const aliases = Array.isArray(raw.aliases) ? raw.aliases : Array.isArray(raw.alias_ids) ? raw.alias_ids : [];
+  const exactPreferenceId = preference?.aliases?.some(alias => compact(id) === compact(alias)) === true;
   const idSuffix = isReranker ? ` · rerank${free ? ' · free' : ''}` : supportsTools ? ` · tools${free ? ' · free' : ''}` : free ? ' · free' : '';
   return {
     id,
@@ -152,13 +177,20 @@ function normalizeModel(raw, gateway) {
     gatewayLabel: gateway.label,
     contextLength,
     modalities: Array.isArray(modalities) ? modalities : [],
+    aliases: aliases.filter(alias => typeof alias === 'string' && alias.length <= 180).slice(0, 32),
+    endpointType,
     supportsTools,
+    toolSupportEvidence,
     supportsVision: Boolean(isVision),
     supportsRerank: Boolean(isReranker),
     free,
+    explicitFreeLabel,
+    freeEligibility: providerDocumentedFreeVariant ? 'provider-documented-free-variant' : 'unknown',
     inputPrice,
     outputPrice,
+    priceUnit: gateway.priceUnit || (pricing.input_per_million !== undefined || pricing.output_per_million !== undefined ? 'usd-per-million-tokens' : 'unknown'),
     preference,
+    preferenceMatchConfidence: preference ? (exactPreferenceId ? 'exact-id' : 'family-or-name') : null,
     role: preference?.roles?.join(', ') || (supportsTools ? 'general tool-using agent' : isVision ? 'multimodal candidate' : 'chat/planning candidate'),
     priority: preference?.priority || '—',
     costClass: free ? 'free-tier' : gateway.costClass,
@@ -181,6 +213,14 @@ function gatewayUrl(definition, env) {
       if (!['http:', 'https:'].includes(parsed.protocol)) return null;
       if (!['localhost', '127.0.0.1', '::1'].includes(parsed.hostname)) return null;
       return `${base.replace(/\/+$/, '')}/models`;
+    } catch { return null; }
+  }
+  if (definition.id === 'ollama') {
+    const configured = env.OLLAMA_HOST || 'http://127.0.0.1:11434';
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol !== 'http:' || !['localhost', '127.0.0.1', '::1'].includes(parsed.hostname)) return null;
+      return `${parsed.origin}/api/tags`;
     } catch { return null; }
   }
   return definition.modelsUrl || null;
@@ -207,16 +247,113 @@ async function getJson(url, headers, fetchImpl, timeoutMs = 3000) {
   } finally { clearTimeout(timer); }
 }
 
+async function fetchCatalog(definition, url, headers, fetchImpl) {
+  if (definition.catalogKind === 'ollama') {
+    const payload = await getJson(url, headers, fetchImpl);
+    const rawModels = extractModels(payload).slice(0, MAX_MODELS_PER_GATEWAY);
+    const scanCount = Math.min(rawModels.length, MAX_OLLAMA_CAPABILITY_SCANS);
+    const showUrl = new URL('/api/show', url).toString();
+    let cursor = 0;
+    const enriched = new Array(rawModels.length);
+    const workerCount = Math.min(OLLAMA_SHOW_CONCURRENCY, scanCount);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (cursor < scanCount) {
+        const index = cursor++;
+        const raw = rawModels[index];
+        const modelName = String(raw.name || raw.model || raw.id || '');
+        if (!modelName) { enriched[index] = raw; continue; }
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 1800);
+        try {
+          const response = await fetchImpl(showUrl, {
+            method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+            body: JSON.stringify({ model: modelName }), signal: controller.signal
+          });
+          if (!response.ok) throw new Error('model metadata unavailable');
+          const details = await response.json();
+          const capabilities = Array.isArray(details.capabilities) ? details.capabilities.map(String) : [];
+          const modelInfo = details.model_info && typeof details.model_info === 'object' ? details.model_info : {};
+          const contextLength = Object.entries(modelInfo).find(([key, value]) => /(?:^|\.)context_length$/i.test(key) && Number.isSafeInteger(Number(value)) && Number(value) > 0)?.[1];
+          enriched[index] = {
+            ...raw,
+            capabilities,
+            modalities: ['text', ...(capabilities.includes('vision') ? ['image'] : []), ...(capabilities.includes('audio') ? ['audio'] : [])],
+            ...(contextLength ? { context_length: Number(contextLength) } : {}),
+            toolSupportEvidence: capabilities.includes('tools') ? 'ollama-show-capabilities' : 'ollama-show-no-tools-capability'
+          };
+        } catch {
+          enriched[index] = { ...raw, toolSupportEvidence: 'ollama-show-unavailable' };
+        } finally { clearTimeout(timer); }
+      }
+    }));
+    for (let index = scanCount; index < rawModels.length; index += 1) {
+      enriched[index] = { ...rawModels[index], toolSupportEvidence: 'ollama-show-scan-limit' };
+    }
+    return { models: enriched, pageCount: 1, truncated: rawModels.length < extractModels(payload).length };
+  }
+  const models = [];
+  const seenIds = new Set();
+  let pageCount = 0;
+  let truncated = false;
+  let nextPageToken = null;
+  let hasMorePages = false;
+  let page = 1;
+  const maxPages = ['gemini', 'cloudflare'].includes(definition.catalogKind) ? MAX_CATALOG_PAGES : 1;
+  while (pageCount < maxPages && models.length < MAX_MODELS_PER_GATEWAY) {
+    const pageUrl = new URL(url);
+    if (definition.catalogKind === 'gemini') {
+      pageUrl.searchParams.set('pageSize', String(CATALOG_PAGE_SIZE));
+      if (nextPageToken) pageUrl.searchParams.set('pageToken', nextPageToken);
+    } else if (definition.catalogKind === 'cloudflare') {
+      pageUrl.searchParams.set('page', String(page));
+      pageUrl.searchParams.set('per_page', String(CATALOG_PAGE_SIZE));
+    }
+    const payload = await getJson(pageUrl.toString(), headers, fetchImpl);
+    pageCount += 1;
+    const pageRecords = extractModels(payload);
+    for (const raw of pageRecords) {
+      const normalized = normalizeModel(raw, definition);
+      if (!normalized || seenIds.has(normalized.id)) continue;
+      seenIds.add(normalized.id);
+      models.push(raw);
+      if (models.length >= MAX_MODELS_PER_GATEWAY) { truncated = true; break; }
+    }
+    if (definition.catalogKind === 'gemini') {
+      const token = payload?.nextPageToken;
+      if (typeof token !== 'string' || !token || token === nextPageToken) { hasMorePages = false; break; }
+      nextPageToken = token;
+      hasMorePages = true;
+    } else if (definition.catalogKind === 'cloudflare') {
+      const pageInfo = payload?.result_info || payload?.resultInfo || {};
+      const totalPages = Number(pageInfo.total_pages || pageInfo.totalPages || 0);
+      if (totalPages && page >= totalPages) { hasMorePages = false; break; }
+      if (pageRecords.length < CATALOG_PAGE_SIZE) { hasMorePages = false; break; }
+      page += 1;
+      hasMorePages = true;
+    } else { hasMorePages = false; break; }
+  }
+  if (pageCount >= maxPages && hasMorePages) truncated = true;
+  return { models, pageCount, truncated };
+}
+
 function isConfigured(definition, env) {
   if (definition.id === 'kilo') return true; // The free route and catalog support anonymous access.
   if (definition.id === 'vllm') return Boolean(env.VLLM_BASE_URL);
+  if (definition.id === 'ollama') return true; // Catalog probing is restricted to loopback.
   const hasKey = Boolean(firstEnv(env, definition.envKeys));
   if (definition.accountEnvKey) return hasKey && Boolean(env[definition.accountEnvKey]);
   return hasKey;
 }
 
-async function discoverGateways({ env = process.env, fetchImpl = globalThis.fetch, includeUnconfigured = false, localOnly = false } = {}) {
-  const definitions = localOnly ? GATEWAYS.filter(definition => definition.id === 'vllm') : GATEWAYS;
+async function discoverGateways({ env = process.env, fetchImpl = globalThis.fetch, includeUnconfigured = false, localOnly = false, providerIds = null } = {}) {
+  let definitions = localOnly ? GATEWAYS.filter(definition => ['vllm', 'ollama'].includes(definition.id)) : GATEWAYS;
+  if (Array.isArray(providerIds) && providerIds.length) {
+    const wanted = new Set(providerIds);
+    definitions = definitions.filter(definition => wanted.has(definition.id));
+    const known = new Set(definitions.map(definition => definition.id));
+    const unknown = providerIds.filter(id => !known.has(id));
+    if (unknown.length) throw new Error('Unknown model catalog provider: ' + unknown.join(', '));
+  }
   return Promise.all(definitions.map(async definition => {
     const configured = isConfigured(definition, env);
     const url = gatewayUrl(definition, env);
@@ -242,10 +379,13 @@ async function discoverGateways({ env = process.env, fetchImpl = globalThis.fetc
         ? `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(env.CLOUDFLARE_ACCOUNT_ID)}/ai/v1`
         : definition.id === 'vllm' ? String(env.VLLM_BASE_URL).replace(/\/+$/, '') : definition.baseUrl
     };
+    if (definition.id === 'ollama') gateway.baseUrl = new URL(url).origin + '/v1';
     try {
-      const payload = await getJson(url, gateway.requestHeaders, fetchImpl);
-      gateway.models = extractModels(payload).map(raw => normalizeModel(raw, definition)).filter(Boolean);
-      gateway.status = gateway.models.length ? 'available' : 'empty-catalog';
+      const catalog = await fetchCatalog(definition, url, gateway.requestHeaders, fetchImpl);
+      gateway.models = catalog.models.map(raw => normalizeModel(raw, definition)).filter(Boolean);
+      gateway.catalogPageCount = catalog.pageCount;
+      gateway.catalogTruncated = catalog.truncated;
+      gateway.status = gateway.models.length ? (catalog.truncated ? 'available-partial' : 'available') : 'empty-catalog';
     } catch (error) {
       gateway.status = 'unavailable';
       gateway.error = String(error?.message || error).slice(0, 160);
@@ -259,7 +399,7 @@ async function discoverGateways({ env = process.env, fetchImpl = globalThis.fetc
 function modelWorkerRecords(gateways) {
   const workers = [];
   for (const gateway of gateways) {
-    if (gateway.status !== 'available') continue;
+    if (!['available', 'available-partial'].includes(gateway.status)) continue;
     for (const model of gateway.models) {
       if (!model.supportsTools || model.supportsRerank) continue;
       const local = gateway.costClass === 'local';
@@ -284,7 +424,12 @@ function modelWorkerRecords(gateways) {
         hosted: !local,
         free: model.free,
         costClass: model.costClass,
+        freeEligibility: model.freeEligibility,
+        inferenceState: 'untested',
+        endpointType: model.endpointType,
+        privacyClass: local ? 'local' : gateway.id === 'kilo' ? 'remote_logging_disclosed' : 'remote_unknown',
         capabilities,
+        toolCapabilities: ['list_files', 'read_file', 'write_file'],
         evidence: 'Live catalog reports function/tool calling support',
         baseUrl: gateway.baseUrl,
         modelId: model.id,
@@ -296,7 +441,7 @@ function modelWorkerRecords(gateways) {
         apiEnvKey: gateway.apiEnvKey || null,
         optionalAuth: gateway.id === 'kilo' || local,
         accountIdEnvKey: gateway.id === 'cloudflare' ? 'CLOUDFLARE_ACCOUNT_ID' : null,
-        cost: { input: model.inputPrice, output: model.outputPrice }
+        cost: { input: model.inputPrice, output: model.outputPrice, unit: model.priceUnit || 'unknown' }
       });
     }
     if (gateway.id === 'openrouter' && gateway.apiEnvKey) {
@@ -312,7 +457,12 @@ function modelWorkerRecords(gateways) {
         hosted: true,
         free: true,
         costClass: 'free-tier',
+        freeEligibility: 'provider-documented-free-route',
+        inferenceState: 'untested',
+        endpointType: 'chat',
+        privacyClass: 'remote_logging_disclosed',
         capabilities: ['code', 'planning', 'review', 'docs', 'frontend', 'solidity'],
+        toolCapabilities: ['list_files', 'read_file', 'write_file'],
         evidence: 'Official free router accepts tool-capable model selection; returned model identity is recorded per response',
         baseUrl: gateway.baseUrl,
         modelId: gateway.freeRoute,
@@ -352,10 +502,14 @@ function publicModelRows(gateways) {
 }
 
 module.exports = {
+  CATALOG_PAGE_SIZE,
   GATEWAYS,
+  MAX_CATALOG_PAGES,
+  MAX_MODELS_PER_GATEWAY,
   MODEL_PREFERENCES,
   discoverGateways,
   extractModels,
+  fetchCatalog,
   gatewayHeaders,
   gatewayUrl,
   hasToolSupport,
