@@ -1,0 +1,210 @@
+{
+  "specVersion": "1.0.0",
+  "project": "ChaituCodes",
+  "mission": "Mission Control MVP",
+  "asOf": "2026-11-02",
+  "sourceOfTruth": "CHAITUCODES_MVP_CODEX_SPEC.md",
+  "locationHint": "~/.chaitucodes",
+  "policy": {
+    "preserveExistingCLI": true,
+    "preserveTUIBranding": true,
+    "noAutomaticPaidCalls": true,
+    "noAutomaticMerge": true,
+    "noAutomaticDeployment": true,
+    "remoteOptInRequired": true,
+    "confidentialFailClosed": true,
+    "freeOnlyFailClosed": true,
+    "realVsSimulatedMustBeLabeled": true,
+    "noRebuild": true
+  },
+  "statusVocabulary": [
+    "not_started",
+    "in_progress",
+    "blocked",
+    "done",
+    "verified"
+  ],
+  "completionRule": "Mark verified only with test/evidence fields; mock execution must never be reported as live inference.",
+  "phases": [
+    {
+      "id": "baseline",
+      "priority": "P0",
+      "title": "Verify source, make durable snapshot, capture original CLI and tests",
+      "dependencies": [],
+      "status": "verified",
+      "acceptanceEvidence": [
+        "backup checksum and restore notes",
+        "baseline test output",
+        "actual executable target"
+      ],
+      "evidence": [
+        "Installed launcher: /Users/chaitu0608/.local/bin/chaitucodes -> /Users/chaitu0608/.chaitucodes/chaitucodes.js",
+        "Pre-change snapshot: /Users/chaitu0608/Documents/ChaituCodes-Backups/chaitucodes-pre-mvp-20261102.tar.gz; SHA-256 e3885405109e813650c885e42fd4f72a700ed6598034626973f468130fdc13d4; 44 archive entries",
+        "Pre-MVP regression baseline: 48 passing tests; local target Git status was clean on main at 8d3a9b0; no remote configured"
+      ],
+      "notes": "Pre-change snapshot excludes .git/runtime state; restore instructions are in MISSION_CONTROL_MVP_REPORT.md."
+    },
+    {
+      "id": "single_worker",
+      "priority": "P0",
+      "title": "Run one fake worker through real engine; optional separate authorized live CLI verification",
+      "dependencies": [
+        "baseline"
+      ],
+      "status": "verified",
+      "acceptanceEvidence": [
+        "mission state transitions",
+        "worker result and artifact",
+        "real/fake status clear"
+      ],
+      "evidence": [
+        "test/orchestrator/engine.test.js: fake CLI adapters completed a mission through the existing engine and scheduler without external calls",
+        "test/orchestrator/simulated_demo.test.js: all three deterministic fake tasks completed and produced an isolated verification artifact",
+        "Saved demo mission is marked simulated; fetch count was 0"
+      ],
+      "notes": "No live authenticated model/CLI inference was run."
+    },
+    {
+      "id": "live_tui",
+      "priority": "P0",
+      "title": "Render actual mission/worker state and sanitized bounded logs in existing Orchestrator tab",
+      "dependencies": [
+        "single_worker"
+      ],
+      "status": "verified",
+      "acceptanceEvidence": [
+        "TUI rendering test",
+        "keyboard navigation test",
+        "no fake progress"
+      ],
+      "evidence": [
+        "test/orchestrator/mission_control.test.js: scheduler status, worker slot, sanitized log, narrow layout, keyboard navigation, and pause/resume assertions",
+        "Pseudo-terminal smoke: existing five-tab app opened tab 2, displayed the real paused plan and simulated lifecycle, and returned to presets"
+      ],
+      "notes": "Cockpit is a view/controller over the existing DAGScheduler and TelemetryTUI."
+    },
+    {
+      "id": "parallel_dag",
+      "priority": "P0",
+      "title": "Demonstrate two workers overlapping plus dependent task waiting",
+      "dependencies": [
+        "live_tui"
+      ],
+      "status": "verified",
+      "acceptanceEvidence": [
+        "overlap timing assertion",
+        "DAG ordering assertion",
+        "workspace isolation assertion"
+      ],
+      "evidence": [
+        "test/orchestrator/simulated_demo.test.js: performance.now() intervals prove independent fake worker overlap",
+        "Dependent verification start time is at or after both prerequisite end times",
+        "Three distinct task workspaces; artifact exists only in isolated result; source fixture remains unchanged",
+        "Existing lease_manager and scheduler regression tests verify cross-process concurrency, cancellation, and dependency behavior"
+      ],
+      "notes": "Fake-worker demonstration only; no inference or provider calls."
+    },
+    {
+      "id": "worker_picker",
+      "priority": "P1",
+      "title": "Add compact policy-aware worker selection",
+      "dependencies": [
+        "parallel_dag"
+      ],
+      "status": "verified",
+      "acceptanceEvidence": [
+        "auth/capability labels",
+        "pricing/privacy restriction tests"
+      ],
+      "evidence": [
+        "test/orchestrator/mission_control.test.js: worker panes show configured model, CLI auth evidence, privacy state, and exclude catalog-only entries from runnable choices",
+        "test/orchestrator/mission_control.test.js: manual reassignment uses selectProvider policy and excludes undocumented free, confidential remote, and remote-without-opt-in workers"
+      ],
+      "notes": "R reassignment and the M provider inspector now share the central router policy; free-only uses explicit free-variant evidence. Inference/quota remain distinct and unverified."
+    },
+    {
+      "id": "review_results",
+      "priority": "P1",
+      "title": "Provide diff and result review without automatic merge",
+      "dependencies": [
+        "parallel_dag"
+      ],
+      "status": "verified",
+      "acceptanceEvidence": [
+        "review demo",
+        "non-destructive apply guards"
+      ],
+      "evidence": [
+        "test/orchestrator/mission_control.test.js: bounded diff preview and symlink escape rejection pass",
+        "test/orchestrator/integration_manager.test.js: dependent deltas, sibling conflict detection, stale-file guards, secret/symlink refusal, staged verification, explicit approval, cross-process lock, rollback, and interrupted-apply recovery pass",
+        "test/orchestrator/mission_cli.test.js: mission prepare/apply/rollback commands require explicit approval and preserve the source until approved"
+      ],
+      "notes": "Isolated results can now be staged, reviewed, checked with an explicitly selected local command, and applied with --approve. Conflicts stop safely; no automatic commit, push, or deploy is provided."
+    },
+    {
+      "id": "recovery_controls",
+      "priority": "P1",
+      "title": "Expose saved missions, interruption and resume in TUI",
+      "dependencies": [
+        "live_tui"
+      ],
+      "status": "verified",
+      "acceptanceEvidence": [
+        "resume and interruption tests",
+        "help updates"
+      ],
+      "evidence": [
+        "test/orchestrator/recovery.test.js: completed work is preserved, interrupted external-side-effect tasks remain stopped, and queued work resumes only after dependencies",
+        "test/orchestrator/mission_cli.test.js: missions/resume commands recover interruption and withhold prompts by default",
+        "Installed pseudo-terminal smoke: idle Orchestrator Y listed an interrupted saved mission; Enter reopened it as INTERRUPTED with no worker attempt; Enter/Q controls returned cleanly"
+      ],
+      "notes": "Idle Orchestrator Y opens the saved-mission picker; in-mission Y shows recovery candidates. Enter resumes the saved graph and never automatically replays interrupted/uncertain work."
+    },
+    {
+      "id": "regression_apply",
+      "priority": "P0",
+      "title": "Test and apply verified changes to the installed CLI",
+      "dependencies": [
+        "parallel_dag"
+      ],
+      "status": "verified",
+      "acceptanceEvidence": [
+        "full test suite",
+        "installed launcher smoke",
+        "fake mission demo",
+        "report and rollback"
+      ],
+      "evidence": [
+        "Installed target: node --test test/orchestrator/*.test.js \u2014 113 passed, 0 failed",
+        "Installed chaitucodes demo completed the three-task isolated DAG from the shell without provider/model/network calls and left the selected workspace unchanged",
+        "Installed pseudo-terminal recovery picker reopened a simulated interrupted mission without starting the uncertain worker",
+        "Installed target syntax checks passed for all changed JavaScript modules",
+        "Installed /Users/chaitu0608/.local/bin/chaitucodes --budget free-only help passed; launcher symlink remained unchanged",
+        "Installed launcher pseudo-terminal smoke: tab 2 \u2192 D \u2192 Enter completed the SIMULATED isolated DAG and returned to presets",
+        "No model inference, network request, paid call, commit, or push was made"
+      ],
+      "notes": "Verified installed in place at commit 8d3a9b0 with expected uncommitted MVP files; .git and runtime state were preserved. GitHub remains paused."
+    }
+  ],
+  "deferred": [
+    "public_npm_package",
+    "portable_workflow_sdk",
+    "multi_host_scheduler",
+    "plugins_marketplace",
+    "model_battle_mode"
+  ],
+  "runbook": {
+    "preflight": [
+      "command -v chaitucodes",
+      "read existing IMPLEMENTATION_REPORT.md and ORCHESTRATION_AUDIT.md",
+      "node --test test/orchestrator/*.test.js"
+    ],
+    "avoid": [
+      "git reset --hard",
+      "git clean -fd",
+      "automatic production deploy",
+      "unapproved paid model calls"
+    ]
+  },
+  "deliverable": "MISSION_CONTROL_MVP_REPORT.md"
+}

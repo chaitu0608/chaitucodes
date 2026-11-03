@@ -1,0 +1,419 @@
+{
+  "project": "ChaituCodes",
+  "purpose": "Evidence-based acceptance checklist; NOT_TESTED until empirically verified",
+  "valid_statuses": [
+    "NOT_TESTED",
+    "PASS",
+    "FAIL",
+    "BLOCKED"
+  ],
+  "valid_blocker_owners": [
+    "USER",
+    "CODE",
+    "PROVIDER",
+    "ENVIRONMENT",
+    null
+  ],
+  "policy": {
+    "no_unapproved_paid_calls": true,
+    "no_secret_logging": true,
+    "no_unapproved_publish_or_push": true,
+    "no_auto_apply_to_original_repo": true,
+    "discovered_models_are_not_verified_workers": true
+  },
+  "final_release_verdict": "NOT_READY",
+  "gates": [
+    {
+      "id": "S0",
+      "title": "Baseline, preserve source and rollback",
+      "status": "PASS",
+      "evidence": [
+        "reports/00-baseline.md#installation-and-source",
+        "reports/00-baseline.md#recovery-snapshot",
+        "reports/00-baseline.md#baseline-and-final-checks"
+      ],
+      "provider_model_ids": [],
+      "blocker_owner": null,
+      "notes": "Snapshot and install preservation evidence remain valid. The current final regression run passes 149/149 tests; changed-file syntax and whitespace checks pass.",
+      "verified_at": "2026-11-03T09:48:26Z",
+      "timestamp": "2026-11-03T09:48:26Z"
+    },
+    {
+      "id": "A1",
+      "title": "Provider onboarding and verified connections",
+      "status": "BLOCKED",
+      "evidence": [
+        "reports/01-provider-and-models.md#provider-setup-observed",
+        "reports/03-missions-and-terminal.md#scenario-evidence"
+      ],
+      "provider_model_ids": [],
+      "blocker_owner": "CODE",
+      "notes": "Main screen exposes Connect Providers and setup skip succeeded. No new provider was configured and tested through the wizard; a complete remove/disable lifecycle was not demonstrated.",
+      "verified_at": "2026-11-02T22:48:25Z",
+      "timestamp": "2026-11-02T22:48:25Z"
+    },
+    {
+      "id": "A2",
+      "title": "Dynamic complete model registry and safe health probes",
+      "status": "BLOCKED",
+      "evidence": [
+        "reports/01-provider-and-models.md#cached-catalog-versus-callable-models"
+      ],
+      "provider_model_ids": [
+        "ollama:gemma4:latest"
+      ],
+      "blocker_owner": "ENVIRONMENT",
+      "notes": "Cached 366-entry snapshot is timestamped 2026-11-02T12:18:38.616Z. Kilo metadata refresh returned fetch failed; full current catalog/pagination is not verified.",
+      "verified_at": "2026-11-02T22:48:25Z",
+      "timestamp": "2026-11-02T22:48:25Z"
+    },
+    {
+      "id": "A3",
+      "title": "Permission-valid autonomous DAG planning",
+      "status": "PASS",
+      "evidence": [
+        "reports/02-planning-routing-parallel.md#planning-behavior-and-repair",
+        "reports/03-missions-and-terminal.md#scenario-evidence",
+        "CHAITUCODES_TWO_BACKEND_VERIFICATION.md#task-dag-and-planner-evidence",
+        "CHAITUCODES_END_TO_END_READINESS.md#actual-local-model-planning-evidence"
+      ],
+      "provider_model_ids": [
+        "codex-cli:gpt-6-luna",
+        "ollama:gemma4:latest"
+      ],
+      "blocker_owner": null,
+      "notes": "Native TaskPlanner used local ollama/gemma4:latest to produce exactly two independent edit tasks with distinct authorized file ownership and valid tools. Zero repair attempts; JSON fallback was strictly validated. Deterministic tests also cover invalid plans and conservative fallback.",
+      "verified_at": "2026-11-03T09:48:26Z",
+      "timestamp": "2026-11-03T09:48:26Z"
+    },
+    {
+      "id": "A4",
+      "title": "Capability and budget aware routing",
+      "status": "PASS",
+      "evidence": [
+        "reports/02-planning-routing-parallel.md#automatic-routing-evidence",
+        "CHAITUCODES_TWO_BACKEND_VERIFICATION.md#automatic-routing-decisions",
+        "CHAITUCODES_END_TO_END_READINESS.md#what-was-changed-in-this-continuation"
+      ],
+      "provider_model_ids": [
+        "codex-cli:gpt-6-luna",
+        "ollama:gemma4:latest"
+      ],
+      "blocker_owner": null,
+      "notes": "Provider CLI adapters are classified as hosted/account-backed with unknown remote privacy. Regression tests verify remote opt-in, confidential, no-new-billing, cost, quota, capability and tool filters; routing selects from current eligible workers.",
+      "verified_at": "2026-11-03T09:48:26Z",
+      "timestamp": "2026-11-03T09:48:26Z"
+    },
+    {
+      "id": "A5",
+      "title": "Real worker runtime and parallelism",
+      "status": "PASS",
+      "evidence": [
+        "reports/02-planning-routing-parallel.md#comparable-sequential-and-parallel-measurement",
+        "reports/03-missions-and-terminal.md#scenario-evidence",
+        "CHAITUCODES_TWO_BACKEND_VERIFICATION.md#parallel-execution-evidence",
+        "CHAITUCODES_TWO_BACKEND_VERIFICATION.md#sequential-comparison"
+      ],
+      "provider_model_ids": [
+        "codex-cli:gpt-6-luna",
+        "ollama:gemma4:latest"
+      ],
+      "blocker_owner": null,
+      "notes": "Two real independent tasks completed in isolated workspaces using distinct backends, with 20.958 seconds measured overlap. Successful parallel wall time was 190.906 seconds. The sequential replay failed before completing the docs task, so no speedup claim is made.",
+      "verified_at": "2026-11-03T08:57:22Z",
+      "timestamp": "2026-11-03T08:57:22Z"
+    },
+    {
+      "id": "A5B",
+      "title": "Two distinct real model identities interoperating",
+      "status": "PASS",
+      "evidence": [
+        "reports/01-provider-and-models.md#spend-privacy-and-remaining-connection-work",
+        "reports/03-missions-and-terminal.md#scenario-evidence",
+        "CHAITUCODES_TWO_BACKEND_VERIFICATION.md#backend-identities-and-verification",
+        "CHAITUCODES_TWO_BACKEND_VERIFICATION.md#parallel-execution-evidence"
+      ],
+      "provider_model_ids": [
+        "codex-cli:gpt-6-luna",
+        "ollama:gemma4:latest"
+      ],
+      "blocker_owner": null,
+      "notes": "Official authenticated Codex CLI using gpt-6-luna completed the testing task; local Ollama gemma4:latest completed the docs task. Both were automatically selected by capability, ran concurrently, and completed via ChaituCodes in separate workspaces. See verified timestamps and task logs in the report.",
+      "verified_at": "2026-11-03T08:57:22Z",
+      "timestamp": "2026-11-03T08:57:22Z"
+    },
+    {
+      "id": "A6",
+      "title": "Trusted test execution, integration and approvals",
+      "status": "PASS",
+      "evidence": [
+        "reports/03-missions-and-terminal.md#review-verification-and-approvals",
+        "CHAITUCODES_TWO_BACKEND_VERIFICATION.md#reviewable-output-and-verification"
+      ],
+      "provider_model_ids": [
+        "codex-cli:gpt-6-luna",
+        "ollama:gemma4:latest"
+      ],
+      "blocker_owner": null,
+      "notes": "ChaituCodes prepared and reviewed both isolated outputs; the controlled verification passed all 8 targeted tests after a human correction to Gemma documentation. Current full orchestrator regression suite passes 149/149. No result was applied to the fixture or source project.",
+      "verified_at": "2026-11-03T09:48:26Z",
+      "timestamp": "2026-11-03T09:48:26Z"
+    },
+    {
+      "id": "A7",
+      "title": "Installed live multi-pane TUI real evidence",
+      "status": "PASS",
+      "evidence": [
+        "reports/03-missions-and-terminal.md#live-terminal-trace",
+        "CHAITUCODES_TWO_BACKEND_VERIFICATION.md#sanitized-live-worker-activity-observed-in-mission-control",
+        "CHAITUCODES_END_TO_END_READINESS.md#installed-cli-and-verification"
+      ],
+      "provider_model_ids": [
+        "codex-cli:gpt-6-luna",
+        "ollama:gemma4:latest"
+      ],
+      "blocker_owner": null,
+      "notes": "The installed prompt-first CLI opens and exits cleanly; status/help and five-tab navigation are verified. Prior real two-backend evidence records actual worker panes, logs, assignments and completion; dashboard rendering and controls pass regressions.",
+      "verified_at": "2026-11-03T09:48:26Z",
+      "timestamp": "2026-11-03T09:48:26Z"
+    },
+    {
+      "id": "A8",
+      "title": "Recovery, reliability and security",
+      "status": "PASS",
+      "evidence": [
+        "reports/00-baseline.md#baseline-and-final-checks",
+        "reports/03-missions-and-terminal.md#review-verification-and-approvals",
+        "CHAITUCODES_END_TO_END_READINESS.md#installed-cli-and-verification"
+      ],
+      "provider_model_ids": [],
+      "blocker_owner": null,
+      "notes": "The complete orchestrator regression suite now passes 149/149, including persistence, isolation, cancellation, leases, credential/path controls, budgets and scheduler behavior.",
+      "verified_at": "2026-11-03T09:48:26Z",
+      "timestamp": "2026-11-03T09:48:26Z"
+    },
+    {
+      "id": "D1",
+      "title": "Read-only real mission",
+      "status": "PASS",
+      "evidence": [
+        "reports/03-missions-and-terminal.md#scenario-evidence"
+      ],
+      "provider_model_ids": [
+        "ollama:gemma4:latest"
+      ],
+      "blocker_owner": null,
+      "notes": "Normal installed CLI completed one real read-only plan task; changedFiles was empty.",
+      "verified_at": "2026-11-02T22:48:25Z",
+      "timestamp": "2026-11-02T22:48:25Z"
+    },
+    {
+      "id": "D2",
+      "title": "Single worker edit and test",
+      "status": "PASS",
+      "evidence": [
+        "reports/03-missions-and-terminal.md#scenario-evidence",
+        "reports/03-missions-and-terminal.md#review-verification-and-approvals"
+      ],
+      "provider_model_ids": [
+        "ollama:gemma4:latest"
+      ],
+      "blocker_owner": null,
+      "notes": "One real worker edited one file; first model draft required human correction in isolation; controlled test/verification passed and the reviewed result was explicitly applied only to the disposable repo.",
+      "verified_at": "2026-11-02T22:48:25Z",
+      "timestamp": "2026-11-02T22:48:25Z"
+    },
+    {
+      "id": "D3",
+      "title": "Parallel real worker engineering mission",
+      "status": "PASS",
+      "evidence": [
+        "reports/02-planning-routing-parallel.md#comparable-sequential-and-parallel-measurement",
+        "reports/03-missions-and-terminal.md#scenario-evidence",
+        "CHAITUCODES_TWO_BACKEND_VERIFICATION.md#parallel-execution-evidence",
+        "CHAITUCODES_TWO_BACKEND_VERIFICATION.md#reviewable-output-and-verification"
+      ],
+      "provider_model_ids": [
+        "codex-cli:gpt-6-luna",
+        "ollama:gemma4:latest"
+      ],
+      "blocker_owner": null,
+      "notes": "Independent test and documentation tasks completed through two distinct real backends, with separate file ownership and isolated workspaces. ChaituCodes prepared, reviewed, and verified the combined candidate; see the new report.",
+      "verified_at": "2026-11-03T08:57:22Z",
+      "timestamp": "2026-11-03T08:57:22Z"
+    },
+    {
+      "id": "D4",
+      "title": "Distinct-model team real mission",
+      "status": "PASS",
+      "evidence": [
+        "reports/01-provider-and-models.md#provider-setup-observed",
+        "reports/03-missions-and-terminal.md#scenario-evidence",
+        "CHAITUCODES_TWO_BACKEND_VERIFICATION.md#backend-identities-and-verification",
+        "CHAITUCODES_TWO_BACKEND_VERIFICATION.md#parallel-execution-evidence"
+      ],
+      "provider_model_ids": [
+        "codex-cli:gpt-6-luna",
+        "ollama:gemma4:latest"
+      ],
+      "blocker_owner": null,
+      "notes": "Two distinct real backends performed assigned engineering work through ChaituCodes: Codex CLI gpt-6-luna and Ollama gemma4:latest. Automatic routing, live streams, separate workspaces, completion, and verification are documented. Native planner and routing privacy limitations remain separate blocked gates.",
+      "verified_at": "2026-11-03T08:57:22Z",
+      "timestamp": "2026-11-03T08:57:22Z"
+    },
+    {
+      "id": "D5",
+      "title": "Failure and recovery",
+      "status": "NOT_TESTED",
+      "evidence": [
+        "reports/03-missions-and-terminal.md#scenario-evidence"
+      ],
+      "provider_model_ids": [],
+      "blocker_owner": null,
+      "notes": "Regression coverage passed for timeouts, cancellation, interrupted recovery, failure propagation and leases, but a live controlled provider outage/429/interruption acceptance scenario was not run.",
+      "verified_at": "2026-11-02T22:48:25Z",
+      "timestamp": "2026-11-02T22:48:25Z"
+    },
+    {
+      "id": "D6",
+      "title": "Permissions and no-spend controls",
+      "status": "PASS",
+      "evidence": [
+        "reports/01-provider-and-models.md#spend-privacy-and-remaining-connection-work",
+        "reports/03-missions-and-terminal.md#scenario-evidence",
+        "CHAITUCODES_TWO_BACKEND_VERIFICATION.md#backend-identities-and-verification",
+        "CHAITUCODES_TWO_BACKEND_VERIFICATION.md#automatic-routing-decisions"
+      ],
+      "provider_model_ids": [
+        "codex-cli:gpt-6-luna",
+        "ollama:gemma4:latest"
+      ],
+      "blocker_owner": null,
+      "notes": "No gateway API key or paid per-call API was used. Remote Codex account execution required explicit remoteWorkers opt-in; local Gemma used local compute. Codex usage is account-quota based and no dollar price is reported. Codex privacy classification is separately blocked under A4.",
+      "verified_at": "2026-11-03T08:57:22Z",
+      "timestamp": "2026-11-03T08:57:22Z"
+    },
+    {
+      "id": "D7",
+      "title": "Provider setup and teardown",
+      "status": "BLOCKED",
+      "evidence": [
+        "reports/01-provider-and-models.md#provider-setup-observed",
+        "reports/03-missions-and-terminal.md#scenario-evidence"
+      ],
+      "provider_model_ids": [
+        "ollama:gemma4:latest"
+      ],
+      "blocker_owner": "CODE",
+      "notes": "Fresh wizard skip and real local execution are proven, but connecting/testing then disabling/removing a provider was not demonstrated; no credentials were changed.",
+      "verified_at": "2026-11-02T22:48:25Z",
+      "timestamp": "2026-11-02T22:48:25Z"
+    },
+    {
+      "id": "D8",
+      "title": "Full catalog discoverability",
+      "status": "BLOCKED",
+      "evidence": [
+        "reports/01-provider-and-models.md#cached-catalog-versus-callable-models"
+      ],
+      "provider_model_ids": [],
+      "blocker_owner": "ENVIRONMENT",
+      "notes": "Current Kilo refresh failed with fetch failed; only the timestamped cache can be browsed.",
+      "verified_at": "2026-11-02T22:48:25Z",
+      "timestamp": "2026-11-02T22:48:25Z"
+    },
+    {
+      "id": "B1",
+      "title": "Clean split of package and runtime state",
+      "status": "NOT_TESTED",
+      "evidence": [
+        "reports/04-packaging-clean-install.md#existing-installation"
+      ],
+      "provider_model_ids": [],
+      "blocker_owner": null,
+      "notes": "No distributable artifact or state migration was prepared; stage B was intentionally deferred.",
+      "verified_at": "2026-11-02T22:48:25Z",
+      "timestamp": "2026-11-02T22:48:25Z"
+    },
+    {
+      "id": "B2",
+      "title": "npm package tarball and CLI bin verified",
+      "status": "BLOCKED",
+      "evidence": [
+        "reports/04-packaging-clean-install.md#existing-installation"
+      ],
+      "provider_model_ids": [],
+      "blocker_owner": "CODE",
+      "notes": "No package.json/bin/tarball exists. npm pack and clean-prefix install were not attempted.",
+      "verified_at": "2026-11-02T22:48:25Z",
+      "timestamp": "2026-11-02T22:48:25Z"
+    },
+    {
+      "id": "B3",
+      "title": "First-run setup on a clean environment",
+      "status": "NOT_TESTED",
+      "evidence": [
+        "reports/04-packaging-clean-install.md#safe-local-smoke-and-demo"
+      ],
+      "provider_model_ids": [],
+      "blocker_owner": null,
+      "notes": "Provider skip was exercised with temporary HOME; a clean-install first-run journey was not.",
+      "verified_at": "2026-11-02T22:48:25Z",
+      "timestamp": "2026-11-02T22:48:25Z"
+    },
+    {
+      "id": "B4",
+      "title": "Dynamic catalog on second host, owned provider auth",
+      "status": "BLOCKED",
+      "evidence": [
+        "reports/01-provider-and-models.md#cached-catalog-versus-callable-models",
+        "reports/04-packaging-clean-install.md#why-stage-b-is-deferred"
+      ],
+      "provider_model_ids": [],
+      "blocker_owner": "ENVIRONMENT",
+      "notes": "No live complete remote catalog or second-host auth could be verified in the current network environment.",
+      "verified_at": "2026-11-02T22:48:25Z",
+      "timestamp": "2026-11-02T22:48:25Z"
+    },
+    {
+      "id": "B5",
+      "title": "Portable workflow export/import",
+      "status": "NOT_TESTED",
+      "evidence": [
+        "reports/04-packaging-clean-install.md#why-stage-b-is-deferred"
+      ],
+      "provider_model_ids": [],
+      "blocker_owner": null,
+      "notes": "Portable workflow export/import was not exercised.",
+      "verified_at": "2026-11-02T22:48:25Z",
+      "timestamp": "2026-11-02T22:48:25Z"
+    },
+    {
+      "id": "B6",
+      "title": "Clean-host macOS and Linux E2E",
+      "status": "NOT_TESTED",
+      "evidence": [
+        "reports/04-packaging-clean-install.md#existing-installation"
+      ],
+      "provider_model_ids": [],
+      "blocker_owner": null,
+      "notes": "No clean macOS account/VM or Linux environment was available for this acceptance run.",
+      "verified_at": "2026-11-02T22:48:25Z",
+      "timestamp": "2026-11-02T22:48:25Z"
+    },
+    {
+      "id": "B7",
+      "title": "Release security, docs, rollback and contents audit",
+      "status": "NOT_TESTED",
+      "evidence": [
+        "reports/04-packaging-clean-install.md#why-stage-b-is-deferred"
+      ],
+      "provider_model_ids": [],
+      "blocker_owner": null,
+      "notes": "Package contents, dependency/license audit, changelog, reproducibility and release rollback were not assessed; no release was made.",
+      "verified_at": "2026-11-02T22:48:25Z",
+      "timestamp": "2026-11-02T22:48:25Z"
+    }
+  ],
+  "generated_at": "2026-11-03T09:48:26Z"
+}
