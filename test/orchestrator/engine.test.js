@@ -6,8 +6,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { OrchestrationEngine } = require('../../orchestrator/engine');
+const { runWorker } = require('../../orchestrator/worker_runner');
+const { probeProviders } = require('../../orchestrator/provider_registry');
 
-test('distributes the complete plan across compatible fake workers without external calls', async t => {
+test('uses one safe fallback worker when a complex objective has no validated planner', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chaitucodes-engine-'));
   const bin = path.join(root, 'bin');
   const workspace = path.join(root, 'project');
@@ -16,24 +18,26 @@ test('distributes the complete plan across compatible fake workers without exter
   fs.writeFileSync(path.join(workspace, 'package.json'), JSON.stringify({ name: 'sample-project', scripts: { test: 'node test.js' } }));
   for (const name of ['codex', 'opencode', 'agy']) {
     const fakeProvider = path.join(bin, name);
-    fs.writeFileSync(fakeProvider, `#!${process.execPath}\nif (process.argv.includes('--version')) { console.log('${name} fake 1.0'); process.exit(0); }\nconsole.log('fake worker completed');\n`);
+    fs.writeFileSync(fakeProvider, `#!${process.execPath}\nif (process.argv.includes('--version')) { console.log('${name} fake 1.0'); process.exit(0); }\nif (process.argv.slice(2).join(' ') === 'login status') { console.log('Logged in using ChatGPT'); process.exit(0); }\nif (process.argv.slice(2).join(' ') === 'auth list --format json') { console.log(JSON.stringify([{provider:'openai',type:'oauth'}])); process.exit(0); }\nconsole.log('fake worker completed');\n`);
     fs.chmodSync(fakeProvider, 0o755);
   }
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
   const engine = new OrchestrationEngine(workspace, {
-    env: { ...process.env, PATH: bin, HOME: root },
-    fetchImpl: async () => { throw new Error('no planner network call expected'); }
+    env: { ...process.env, PATH: bin, HOME: root, OLLAMA_HOST: 'http://127.0.0.1:1' },
+    providerProbe: async options => (await probeProviders(options))
+      .filter(provider => ['codex', 'opencode', 'agy'].includes(provider.id))
+      .map(provider => ({ ...provider, hosted: false, costClass: 'local', privacy: 'local' })),
+    fetchImpl: async () => { throw new Error('no planner or gateway network call expected'); }
   });
   t.mock.method(console, 'log', () => {});
-  const result = await engine.runPipeline('Add a harmless sample feature', { dashboard: false, concurrency: 3 });
+  const result = await engine.runPipeline('Build an end-to-end sample feature and integrate its UI with verification.', { dashboard: false, concurrency: 3 });
   assert.equal(result.success, true);
-  assert.equal(result.tasks.length, 5);
+  assert.equal(result.tasks.length, 1);
   assert.ok(result.tasks.every(task => task.status === 'SUCCEEDED'));
   assert.ok(result.tasks.every(task => task.attempts?.length === 1));
-  assert.deepEqual(new Set(result.tasks.map(task => task.agent)), new Set(['codex', 'opencode', 'agy']));
-  const counts = Object.values(result.tasks.reduce((out, task) => ({ ...out, [task.agent]: (out[task.agent] || 0) + 1 }), {}));
-  assert.ok(Math.max(...counts) - Math.min(...counts) <= 1);
+  assert.ok(['codex', 'opencode', 'agy'].includes(result.tasks[0].agent));
+  assert.match(result.plan.planning.reason, /one conservative execution task/);
 });
 
 test('does not report success when no real worker adapter is available', async t => {
@@ -48,6 +52,92 @@ test('does not report success when no real worker adapter is available', async t
   t.mock.method(console, 'log', () => {});
   const result = await engine.runPipeline('Review a project', { dashboard: false });
   assert.equal(result.success, false);
-  assert.ok(result.tasks.some(task => task.status === 'FAILED'));
-  assert.ok(result.tasks.some(task => task.status === 'BLOCKED'));
+  assert.equal(result.tasks.length, 1);
+  assert.ok(result.tasks.every(task => task.status === 'FAILED'));
+});
+
+test('isolated Codex CLI fakes execute three independent processes concurrently and persist review artifacts', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chaitucodes-real-adapter-contract-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const bin = path.join(root, 'bin');
+  const project = path.join(root, 'project');
+  const markers = path.join(root, 'markers');
+  const stateDir = path.join(root, 'state');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.mkdirSync(project);
+  fs.mkdirSync(markers);
+  fs.writeFileSync(path.join(project, 'baseline.txt'), 'unchanged by workers\n');
+
+  const fakeCodex = path.join(bin, 'codex');
+  fs.writeFileSync(fakeCodex, `#!${process.execPath}
+const fs = require('node:fs');
+const path = require('node:path');
+const prompt = process.argv.at(-1);
+const file = (prompt.match(/file ([a-z-]+\\.txt)/) || [])[1];
+if (!file) process.exit(4);
+const marker = path.join(process.env.WORKER_MARKER_DIR, file.replace('.txt', ''));
+fs.writeFileSync(marker + '.start', String(Date.now()));
+fs.writeFileSync(path.join(process.cwd(), file), 'generated by deterministic fake worker\\n');
+setTimeout(() => {
+  fs.writeFileSync(marker + '.end', String(Date.now()));
+  process.stdout.write(JSON.stringify({type:'item.completed',item:{type:'agent_message',content:[{type:'output_text',text:'created ' + file}]}})+'\\n');
+}, 250);
+`);
+  fs.chmodSync(fakeCodex, 0o755);
+
+  const provider = {
+    id: 'codex', label: 'Deterministic Codex CLI fake', command: 'codex', executable: fakeCodex,
+    mode: 'headless', status: 'ready', authStatus: 'authenticated', costClass: 'account',
+    orchestratable: true, capabilities: ['code']
+  };
+  const tasks = ['worker-a.txt', 'worker-b.txt', 'worker-c.txt'].map((file, index) => ({
+    id: 'write-' + index, title: 'Write ' + file, capability: 'code', mode: 'edit',
+    readOnly: false, prompt: 'write file ' + file, dependencies: []
+  }));
+  const planner = { createExecutionDAG: async () => ({ objective: 'fake concurrent task', planning: { source: 'deterministic fixture' }, tasks }) };
+  const engine = new OrchestrationEngine(project, {
+    env: { ...process.env, PATH: bin, HOME: root, WORKER_MARKER_DIR: markers },
+    stateDir, planner, workerRunner: runWorker, providerProbe: async () => [provider],
+    fetchImpl: async () => { throw new Error('unexpected network access'); }
+  });
+  let missionTui = null;
+  t.mock.method(console, 'log', () => {});
+  const result = await engine.runPipeline('Create three independent fixture files', {
+    dashboard: false, concurrency: 3, globalConcurrency: 3, providerConcurrency: 3, isolatedWorkers: true,
+    missionController: { onReady: ({ tui }) => { missionTui = tui; } }
+  });
+
+  assert.equal(result.success, true);
+  assert.ok(result.tasks.every(task => task.status === 'SUCCEEDED'));
+  assert.equal(new Set(result.tasks.map(task => task.result.workspacePath)).size, 3);
+  for (const [index, task] of result.tasks.entries()) {
+    const file = `worker-${String.fromCharCode(97 + index)}.txt`;
+    assert.deepEqual(task.result.changedFiles, [file]);
+    assert.ok(task.result.baseWorkspacePath);
+    assert.match(task.result.baseWorkspaceHash, /^[a-f0-9]{64}$/);
+    assert.equal(fs.readFileSync(path.join(task.result.workspacePath, file), 'utf8'), 'generated by deterministic fake worker\n');
+    assert.ok(task.startedAt && task.finishedAt);
+    const worker = missionTui.workerStates.get(task.id);
+    assert.equal(worker.state, 'FINISHED');
+    assert.equal(worker.executionMode, 'live');
+    assert.ok(Number.isInteger(worker.pid));
+    assert.ok(worker.startedMonotonic <= worker.finishedMonotonic);
+  }
+  missionTui.viewMode = 'workers';
+  const livePanel = missionTui.renderPanel({ width: 213, rows: 64 }).join('\n');
+  assert.match(livePanel, /LIVE ATTEMPT/);
+  assert.match(livePanel, /PID/);
+  for (const letter of ['a', 'b', 'c']) assert.equal(fs.existsSync(path.join(project, `worker-${letter}.txt`)), false);
+
+  const intervals = ['worker-a', 'worker-b', 'worker-c'].map(name => ({
+    start: Number(fs.readFileSync(path.join(markers, name + '.start'), 'utf8')),
+    end: Number(fs.readFileSync(path.join(markers, name + '.end'), 'utf8'))
+  }));
+  const overlapMs = Math.min(...intervals.map(item => item.end)) - Math.max(...intervals.map(item => item.start));
+  assert.ok(overlapMs > 0, `fake child processes did not overlap: ${JSON.stringify(intervals)}`);
+  t.diagnostic(`Deterministic worker process intervals (epoch ms): ${JSON.stringify(intervals)}; measured overlap ${overlapMs} ms.`);
+
+  const checkpoint = JSON.parse(fs.readFileSync(path.join(stateDir, 'missions', result.missionId + '.json'), 'utf8'));
+  assert.deepEqual(checkpoint.tasks.map(task => task.result.changedFiles), [['worker-a.txt'], ['worker-b.txt'], ['worker-c.txt']]);
+  assert.ok(checkpoint.tasks.every(task => task.result.baseWorkspacePath && /^[a-f0-9]{64}$/.test(task.result.baseWorkspaceHash)));
 });

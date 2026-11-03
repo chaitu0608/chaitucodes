@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { WorkspaceIsolator } = require('../../orchestrator/workspace_isolator');
+const { WorkspaceIsolator, findWorkspaceConflicts } = require('../../orchestrator/workspace_isolator');
 
 test('parallel task workspaces are private copies, omit secrets and never merge to the project', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chaitucodes-workspace-isolation-'));
@@ -34,6 +34,8 @@ test('parallel task workspaces are private copies, omit secrets and never merge 
   const endB = isolator.finishTaskWorkspace(taskB.workspacePath, taskB.baseHash);
   assert.equal(endA.changed, true);
   assert.equal(endB.changed, true);
+  assert.deepEqual(endA.changedFiles, ['src/app.js']);
+  assert.deepEqual(endB.changedFiles, ['src/app.js']);
   assert.equal(fs.readFileSync(path.join(workspace, 'src', 'app.js'), 'utf8'), 'export const value = 0;\n');
   assert.notEqual(fs.readFileSync(path.join(taskA.workspacePath, 'src', 'app.js'), 'utf8'), fs.readFileSync(path.join(taskB.workspacePath, 'src', 'app.js'), 'utf8'));
 });
@@ -71,4 +73,48 @@ test('isolation excludes its own state directory when the app workspace is the i
   const initialized = isolator.initialize(randomUUID(), root);
   assert.equal(fs.existsSync(path.join(initialized.base, 'state')), false);
   assert.equal(fs.readFileSync(path.join(initialized.base, 'source.txt'), 'utf8'), 'source');
+});
+
+test('finishing an isolated task rejects a worker workspace redirected outside the managed root', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chaitucodes-workspace-escape-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const project = path.join(root, 'project');
+  const outside = path.join(root, 'outside');
+  fs.mkdirSync(project);
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(project, 'source.txt'), 'safe');
+  fs.writeFileSync(path.join(outside, 'outside.txt'), 'must not be inspected');
+  const isolator = new WorkspaceIsolator({ stateDir: path.join(root, 'state') });
+  const id = randomUUID();
+  const initialized = isolator.initialize(id, project);
+  const task = isolator.createTaskWorkspace(id, { id: 'escape', attempts: [] }, [], initialized.base);
+  fs.rmSync(task.workspacePath, { recursive: true, force: true });
+  fs.symlinkSync(outside, task.workspacePath, 'dir');
+  assert.throws(() => isolator.finishTaskWorkspace(task.workspacePath, task.baseHash), /resolves outside its managed root/);
+});
+
+test('parallel diff review flags divergent sibling edits and ignores ordered dependency edits', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chaitucodes-workspace-conflicts-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const isolation = path.join(root, 'isolation');
+  const base = path.join(isolation, 'base');
+  const workerA = path.join(isolation, 'workers', 'a');
+  const workerB = path.join(isolation, 'workers', 'b');
+  const workerChild = path.join(isolation, 'workers', 'child');
+  for (const dir of [base, workerA, workerB, workerChild]) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(base, 'shared.txt'), 'base\n');
+  fs.writeFileSync(path.join(workerA, 'shared.txt'), 'agent A\n');
+  fs.writeFileSync(path.join(workerB, 'shared.txt'), 'agent B\n');
+  fs.writeFileSync(path.join(workerChild, 'shared.txt'), 'agent B\n');
+
+  const tasks = [
+    { id: 'a', status: 'SUCCEEDED', dependencies: [], result: { workspacePath: workerA } },
+    { id: 'b', status: 'SUCCEEDED', dependencies: [], result: { workspacePath: workerB } },
+    { id: 'child', status: 'SUCCEEDED', dependencies: ['a'], result: { workspacePath: workerChild } }
+  ];
+  assert.deepEqual(findWorkspaceConflicts(base, isolation, tasks), [{ path: 'shared.txt', tasks: ['a', 'b'] }]);
+
+  fs.writeFileSync(path.join(workerB, 'shared.txt'), 'agent A\n');
+  fs.writeFileSync(path.join(workerChild, 'shared.txt'), 'agent A\n');
+  assert.deepEqual(findWorkspaceConflicts(base, isolation, tasks), []);
 });

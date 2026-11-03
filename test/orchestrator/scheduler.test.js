@@ -41,6 +41,39 @@ test('runs independent read-only work in parallel and keeps writes exclusive', a
   assert.deepEqual(result.map(task => task.status), ['SUCCEEDED', 'SUCCEEDED', 'SUCCEEDED']);
 });
 
+test('enforces provider caps in the scheduler while allowing other providers to run', async () => {
+  const scheduler = new DAGScheduler({
+    concurrency: 3,
+    providerConcurrency: 1,
+    providerKeyForAgent: agent => agent.startsWith('codex-') ? 'codex' : agent
+  });
+  const active = new Map();
+  const maximum = new Map();
+  const started = new Map();
+  const finished = new Map();
+  const tasks = [
+    { id: 'codex-a', title: 'Codex A', agent: 'codex-model-a', readOnly: true, dependencies: [] },
+    { id: 'codex-b', title: 'Codex B', agent: 'codex-model-b', readOnly: true, dependencies: [] },
+    { id: 'agy-a', title: 'Antigravity A', agent: 'agy', readOnly: true, dependencies: [] }
+  ];
+  const result = await scheduler.start(tasks, async task => {
+    const key = task.agent.startsWith('codex-') ? 'codex' : task.agent;
+    const count = (active.get(key) || 0) + 1;
+    active.set(key, count);
+    maximum.set(key, Math.max(maximum.get(key) || 0, count));
+    started.set(task.id, Date.now());
+    await wait(35);
+    finished.set(task.id, Date.now());
+    active.set(key, active.get(key) - 1);
+    return { success: true };
+  });
+  assert.deepEqual(result.map(task => task.status), ['SUCCEEDED', 'SUCCEEDED', 'SUCCEEDED']);
+  assert.equal(maximum.get('codex'), 1);
+  assert.equal(maximum.get('agy'), 1);
+  assert.ok(started.get('agy-a') < finished.get('codex-a'), 'another provider starts while Codex work is active');
+  assert.ok(started.get('codex-b') >= finished.get('codex-a'), 'same-provider work waits for its slot');
+});
+
 test('fails dependents closed, then allows a failed task to be reassigned and retried', async () => {
   const scheduler = new DAGScheduler();
   const firstIdle = waitForState(scheduler, 'IDLE');

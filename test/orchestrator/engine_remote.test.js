@@ -6,8 +6,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { OrchestrationEngine } = require('../../orchestrator/engine');
+const { ModelRegistry } = require('../../orchestrator/model_registry');
 
-test('remote model workers join the DAG only after opt-in and never impersonate test runners', async t => {
+test('uses one selected remote worker for one bounded objective and records its real tool execution', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chaitucodes-remote-engine-'));
   const workspace = path.join(root, 'workspace');
   fs.mkdirSync(workspace);
@@ -41,15 +42,23 @@ test('remote model workers join the DAG only after opt-in and never impersonate 
     dashboard: false, concurrency: 3, remoteWorkers: true
   });
   const modelCalls = calls.filter(call => call.url.endsWith('/chat/completions'));
-  assert.ok(modelCalls.length >= 3);
+  assert.equal(modelCalls.length, 2);
   assert.ok(result.providers.some(provider => provider.kind === 'api-model' && provider.gatewayId === 'openrouter'));
   assert.ok(result.providers.some(provider => provider.kind === 'gateway-catalog' && provider.id === 'catalog:openrouter'));
   const remoteTasks = result.tasks.filter(task => task.startedAt && task.agent?.startsWith('model:'));
-  assert.ok(remoteTasks.length >= 3);
+  assert.equal(remoteTasks.length, 1);
+  assert.equal(remoteTasks[0].status, 'SUCCEEDED');
   assert.ok(remoteTasks.every(task => task.result?.model === 'vendor/actual-route'));
   assert.equal(fs.readFileSync(path.join(workspace, 'remote-result.txt'), 'utf8'), 'written by fake model');
-  assert.ok(result.tasks.some(task => task.capability === 'testing' && task.status === 'FAILED'));
+  assert.equal(result.tasks.length, 1);
   assert.ok(!result.providers.find(provider => provider.kind === 'api-model')?.capabilities.includes('testing'));
+  const registry = new ModelRegistry({ stateDir: engine.stateDir }).load();
+  const selectedProvider = result.providers.find(provider => provider.id === result.tasks[0].agent);
+  const evidence = registry.records.find(record => record.endpoint_id === selectedProvider.gatewayId + ':' + selectedProvider.modelId);
+  assert.ok(evidence, 'execution evidence must attach to the exact selected provider/model route');
+  assert.equal(evidence.inference_state, 'tool_verified');
+  assert.equal(evidence.task_profiles.code.sample_count, 0, 'tool use alone does not verify semantic task completion');
+  assert.equal(evidence.last_execution.outcome, 'worker_succeeded');
 });
 
 test('remote model catalog is not contacted without explicit worker opt-in', async t => {

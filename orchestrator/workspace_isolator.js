@@ -57,6 +57,128 @@ function hashTree(rootDir) {
   return createHash('sha256').update(entries.join('\n'), 'utf8').digest('hex');
 }
 
+function safeFileMap(rootDir, { maxFiles = 50000, maxBytes = 512 * 1024 * 1024 } = {}) {
+  const root = fs.realpathSync(rootDir);
+  const files = new Map();
+  let totalBytes = 0;
+  function visit(directory, relativeDir) {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const relative = path.join(relativeDir, entry.name);
+      if (isExcludedRelative(relative, entry.isDirectory())) continue;
+      const fullPath = path.join(directory, entry.name);
+      const stat = fs.lstatSync(fullPath);
+      if (stat.isDirectory()) visit(fullPath, relative);
+      else if (stat.isFile()) {
+        if (files.size >= maxFiles) throw new Error('Diff scan exceeded the 50,000-file display safety limit.');
+        totalBytes += stat.size;
+        if (totalBytes > maxBytes) throw new Error('Diff scan exceeded the 512 MiB display safety limit.');
+        files.set(relative, { fullPath, size: stat.size });
+      }
+    }
+  }
+  visit(root, '');
+  return files;
+}
+
+function diffWorkspaceTrees(baseDir, workerDir, { maxFiles = 12, maxBytesPerFile = 65536, maxLines = 64 } = {}) {
+  const baseRoot = fs.realpathSync(baseDir);
+  const workerRoot = fs.realpathSync(workerDir);
+  const before = safeFileMap(baseRoot);
+  const after = safeFileMap(workerRoot);
+  const changed = [...new Set([...before.keys(), ...after.keys()])].sort()
+    .filter(relative => before.get(relative)?.size !== after.get(relative)?.size ||
+      !before.has(relative) || !after.has(relative) ||
+      createHash('sha256').update(fs.readFileSync(before.get(relative).fullPath)).digest('hex') !==
+      createHash('sha256').update(fs.readFileSync(after.get(relative).fullPath)).digest('hex'));
+  const previews = [];
+  for (const relative of changed.slice(0, maxFiles)) {
+    const oldFile = before.get(relative);
+    const newFile = after.get(relative);
+    const status = !oldFile ? 'added' : !newFile ? 'deleted' : 'modified';
+    const row = { path: relative, status, lines: [] };
+    if ((oldFile?.size || 0) > maxBytesPerFile || (newFile?.size || 0) > maxBytesPerFile) {
+      row.lines.push('[Preview omitted: file exceeds the 64 KiB display limit.]');
+    } else {
+      const oldBuffer = oldFile ? fs.readFileSync(oldFile.fullPath) : Buffer.alloc(0);
+      const newBuffer = newFile ? fs.readFileSync(newFile.fullPath) : Buffer.alloc(0);
+      if (oldBuffer.includes(0) || newBuffer.includes(0)) {
+        row.lines.push('[Binary file preview omitted.]');
+      } else {
+        const oldLines = oldBuffer.toString('utf8').split(/\r?\n/);
+        const newLines = newBuffer.toString('utf8').split(/\r?\n/);
+        let prefix = 0;
+        while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) prefix += 1;
+        let suffix = 0;
+        while (suffix < oldLines.length - prefix && suffix < newLines.length - prefix &&
+          oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]) suffix += 1;
+        const oldEnd = oldLines.length - suffix;
+        const newEnd = newLines.length - suffix;
+        const start = Math.max(0, prefix - 2);
+        const endOld = Math.min(oldLines.length, oldEnd + 2);
+        const endNew = Math.min(newLines.length, newEnd + 2);
+        const contextBefore = oldLines.slice(start, prefix).map(line => '  ' + line);
+        const removed = oldLines.slice(prefix, oldEnd).map(line => '- ' + line);
+        const added = newLines.slice(prefix, newEnd).map(line => '+ ' + line);
+        const contextAfter = oldLines.slice(oldEnd, endOld).map(line => '  ' + line);
+        row.lines.push(...contextBefore, ...removed, ...added, ...contextAfter);
+        if (row.lines.length > maxLines) row.lines = [...row.lines.slice(0, maxLines), '… preview truncated …'];
+      }
+    }
+    previews.push(row);
+  }
+  return { files: changed, previews, truncated: changed.length > maxFiles };
+}
+
+function findWorkspaceConflicts(baseDir, isolationRoot, tasks = []) {
+  const base = fs.realpathSync(baseDir);
+  const root = fs.realpathSync(isolationRoot);
+  if (!within(root, base)) throw new Error('Conflict baseline is outside the managed isolation root.');
+  const before = safeFileMap(base);
+  const results = new Map();
+  for (const task of tasks) {
+    if (task.status !== 'SUCCEEDED' || !task.result?.workspacePath) continue;
+    const workspace = fs.realpathSync(path.resolve(task.result.workspacePath));
+    if (!within(root, workspace)) throw new Error('A task result is outside the managed isolation root.');
+    const after = safeFileMap(workspace);
+    const paths = new Set([...before.keys(), ...after.keys()]);
+    const changed = new Map();
+    for (const relative of paths) {
+      const oldFile = before.get(relative);
+      const newFile = after.get(relative);
+      const oldHash = oldFile ? createHash('sha256').update(fs.readFileSync(oldFile.fullPath)).digest('hex') : null;
+      const newHash = newFile ? createHash('sha256').update(fs.readFileSync(newFile.fullPath)).digest('hex') : null;
+      if (oldHash !== newHash) changed.set(relative, newHash || '[deleted]');
+    }
+    results.set(task.id, { task, changed });
+  }
+
+  const byId = new Map(tasks.map(task => [task.id, task]));
+  const dependsOn = (taskId, ancestorId, seen = new Set()) => {
+    if (seen.has(taskId)) return false;
+    seen.add(taskId);
+    const task = byId.get(taskId);
+    for (const dependencyId of task?.dependencies || []) {
+      if (dependencyId === ancestorId || dependsOn(dependencyId, ancestorId, seen)) return true;
+    }
+    return false;
+  };
+  const entries = [...results.values()];
+  const conflicts = [];
+  for (let leftIndex = 0; leftIndex < entries.length; leftIndex += 1) {
+    for (let rightIndex = leftIndex + 1; rightIndex < entries.length; rightIndex += 1) {
+      const left = entries[leftIndex];
+      const right = entries[rightIndex];
+      if (dependsOn(left.task.id, right.task.id) || dependsOn(right.task.id, left.task.id)) continue;
+      for (const relative of left.changed.keys()) {
+        if (right.changed.has(relative) && left.changed.get(relative) !== right.changed.get(relative)) {
+          conflicts.push({ path: relative, tasks: [left.task.id, right.task.id] });
+        }
+      }
+    }
+  }
+  return conflicts.sort((a, b) => a.path.localeCompare(b.path) || a.tasks.join(',').localeCompare(b.tasks.join(',')));
+}
+
 function copySafeTree(sourceDir, destinationDir, { maxFiles = MAX_FILES, maxBytes = MAX_BYTES, excludePaths = [] } = {}) {
   const root = fs.realpathSync(sourceDir);
   const destination = path.resolve(destinationDir);
@@ -164,24 +286,40 @@ class WorkspaceIsolator {
     const copied = copySafeTree(source, target, { maxFiles: this.maxFiles, maxBytes: this.maxBytes });
     return {
       workspacePath: target,
+      baseWorkspacePath: source,
       baseHash: sourceHash,
       workspaceHash: copied.workspaceHash,
       changed: sourceHash !== copied.workspaceHash
     };
   }
 
-  finishTaskWorkspace(workspacePath, baseHash) {
+  finishTaskWorkspace(workspacePath, baseHash, baseWorkspacePath) {
     const resolved = path.resolve(workspacePath);
     if (!within(this.root, resolved) || !fs.existsSync(resolved)) {
       throw new Error('Worker workspace is outside its managed isolation directory.');
     }
-    const workspaceHash = hashTree(resolved);
+    const inferredBase = path.join(resolved, '..', '..', '..', 'base');
+    const base = path.resolve(baseWorkspacePath || inferredBase);
+    if (!within(this.root, base) || !fs.existsSync(base)) {
+      throw new Error('The isolated workspace baseline is missing or outside its managed root.');
+    }
+    const realRoot = fs.realpathSync(this.root);
+    const realWorkspace = fs.realpathSync(resolved);
+    const realBase = fs.realpathSync(base);
+    if (!within(realRoot, realWorkspace) || !within(realRoot, realBase)) {
+      throw new Error('The isolated workspace or baseline resolves outside its managed root.');
+    }
+    const workspaceHash = hashTree(realWorkspace);
+    const changedFiles = diffWorkspaceTrees(realBase, realWorkspace, { maxFiles: 50000 }).files;
     return {
       workspacePath: resolved,
+      baseWorkspacePath: base,
+      baseWorkspaceHash: baseHash,
       workspaceHash,
+      changedFiles,
       changed: workspaceHash !== baseHash
     };
   }
 }
 
-module.exports = { WorkspaceIsolator, copySafeTree, hashTree, isSensitiveName, within };
+module.exports = { WorkspaceIsolator, copySafeTree, hashTree, diffWorkspaceTrees, findWorkspaceConflicts, isSensitiveName, within };

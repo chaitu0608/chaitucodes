@@ -4,11 +4,15 @@ const { spawn } = require('node:child_process');
 const path = require('node:path');
 const { StringDecoder } = require('node:string_decoder');
 const { runApiWorker } = require('./api_worker');
+const { withoutGatewayCredentials } = require('./gateway_env');
 
 function providerEnvironment(env = process.env) {
-  const home = env.HOME || '';
+  const childEnv = withoutGatewayCredentials(env);
+  // Hosted gateway credentials belong to the engine's API adapter. Do not
+  // expose them to an unrelated CLI worker process.
+  const home = childEnv.HOME || '';
   const extras = [path.join(home, '.local', 'bin'), '/opt/homebrew/bin'];
-  return { ...env, PATH: [...extras, env.PATH || ''].filter(Boolean).join(path.delimiter) };
+  return { ...childEnv, PATH: [...extras, childEnv.PATH || ''].filter(Boolean).join(path.delimiter) };
 }
 
 function commandFor(provider, task, workspaceDir) {
@@ -24,7 +28,9 @@ function commandFor(provider, task, workspaceDir) {
     const args = ['run', '--format', 'json'];
     const readOnly = task.readOnly === true || task.mode === 'plan';
     if (readOnly) args.push('--agent', 'plan');
-    args.push('--dir', workspaceDir, task.prompt);
+    // OpenCode v2 scopes a run to the process working directory. `--dir` is
+    // not a supported `run` flag; spawn() already sets cwd to this workspace.
+    args.push(task.prompt);
     return { command: provider.executable, args, readOnly };
   }
   if (provider.id === 'agy') {
@@ -52,6 +58,11 @@ function runWorker(task, provider, workspaceDir, { signal, emit, env = process.e
   let output = '';
   let stderr = '';
   let structuredBuffer = '';
+  let structuredStatus = null;
+  let structuredError = null;
+  let structuredResponse = null;
+  let structuredUsage = null;
+  let structuredModel = provider.model || null;
   const decoders = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') };
   let aborted = false;
   let killTimer = null;
@@ -70,6 +81,20 @@ function runWorker(task, provider, workspaceDir, { signal, emit, env = process.e
     let event;
     try { event = JSON.parse(raw); } catch { return raw; }
     const type = String(event.type || event.event || 'agent event');
+    const result = event.result && typeof event.result === 'object' ? event.result : null;
+    const status = String(result?.status || event.status || '').toUpperCase();
+    if (['SUCCESS', 'ERROR', 'FAILED', 'CANCELED', 'CANCELLED', 'INTERRUPTED', 'INVALID', 'WAITING', 'RUNNING'].includes(status)) {
+      structuredStatus = status;
+    }
+    if (typeof result?.response === 'string' && result.response.trim()) structuredResponse = result.response.trim();
+    if (typeof event.response === 'string' && event.response.trim()) structuredResponse = event.response.trim();
+    const statusError = result?.error || event.error;
+    if (typeof statusError === 'string' && statusError.trim()) structuredError = statusError.trim();
+    else if (statusError && typeof statusError.message === 'string') structuredError = statusError.message;
+    if (result?.usage && typeof result.usage === 'object') structuredUsage = result.usage;
+    else if (event.usage && typeof event.usage === 'object') structuredUsage = event.usage;
+    if (typeof result?.model === 'string') structuredModel = result.model;
+    else if (typeof event.model === 'string') structuredModel = event.model;
     const textParts = [];
     const collect = value => {
       if (typeof value === 'string') textParts.push(value);
@@ -82,9 +107,14 @@ function runWorker(task, provider, workspaceDir, { signal, emit, env = process.e
     collect(event.text);
     collect(event.delta);
     collect(event.part);
+    collect(event.step_update?.text_delta);
+    collect(event.item?.text);
     collect(event.message?.content);
     collect(event.item?.content);
-    if (event.error?.message) textParts.push(event.error.message);
+    if (result?.response) collect(result.response);
+    if (typeof event.response === 'string') collect(event.response);
+    if (typeof statusError === 'string') textParts.push(statusError);
+    else if (statusError?.message) textParts.push(statusError.message);
     if (textParts.length) return textParts.join(' ');
     const itemType = event.item?.type;
     const toolName = event.item?.name || event.tool?.name;
@@ -129,7 +159,7 @@ function runWorker(task, provider, workspaceDir, { signal, emit, env = process.e
       clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
       signal?.removeEventListener('abort', onAbort);
-      resolve({ ...result, output: output.trim(), stderr: stderr.trim(), provider: provider.id });
+      resolve({ ...result, output: result.output === undefined ? output.trim() : result.output, stderr: stderr.trim(), provider: provider.id });
     };
     const stopChild = () => {
       if (aborted || child.exitCode !== null || child.signalCode !== null) return;
@@ -164,8 +194,25 @@ function runWorker(task, provider, workspaceDir, { signal, emit, env = process.e
         finish({ success: false, error: signal.reason?.message || 'Canceled', canceled: true });
       } else if (aborted) {
         finish({ success: false, error: 'Worker process exceeded its timeout.' });
-      } else if (code === 0 && (!spec.readOnly || output.trim())) {
-        finish({ success: true, message: 'Completed with exit code 0', output: output.trim() });
+      } else if (structuredStatus && structuredStatus !== 'SUCCESS') {
+        finish({
+          success: false,
+          error: structuredError || `Worker reported terminal status ${structuredStatus}.`,
+          status: structuredStatus,
+          model: structuredModel,
+          usage: structuredUsage
+        });
+      } else if (provider.id === 'agy' && structuredStatus !== 'SUCCESS') {
+        finish({ success: false, error: 'Antigravity ended without a terminal SUCCESS result event.', status: structuredStatus || 'UNKNOWN' });
+      } else if (code === 0 && (!spec.readOnly || (structuredResponse || output).trim())) {
+        finish({
+          success: true,
+          message: 'Completed with exit code 0' + (structuredStatus ? ` · ${structuredStatus}` : ''),
+          output: structuredResponse || output.trim(),
+          status: structuredStatus || 'SUCCESS',
+          model: structuredModel,
+          usage: structuredUsage
+        });
       } else if (code === 0) {
         finish({ success: false, error: 'Read-only worker returned no output.' });
       } else {

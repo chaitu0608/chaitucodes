@@ -75,6 +75,67 @@ test('worker leases serialize independent Node processes at the shared global li
   assert.equal(events.length, 4);
 });
 
+test('provider worker leases enforce one shared cap across independent processes', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chaitucodes-provider-leases-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const eventFile = path.join(root, 'provider-events.jsonl');
+  const modulePath = require.resolve('../../orchestrator/lease_manager');
+  const script = [
+    'const fs=require("node:fs");',
+    'const {LeaseManager}=require(' + JSON.stringify(modulePath) + ');',
+    'const manager=new LeaseManager({stateDir:process.argv[1],globalConcurrency:3,pollMs:10,leaseMs:10000});',
+    '(async()=>{const lease=await manager.acquireWorker(undefined,{providerId:"gateway-x",providerConcurrency:1});const start=Date.now();fs.appendFileSync(process.argv[2],JSON.stringify({event:"start",pid:process.pid,time:start})+"\\n");await new Promise(r=>setTimeout(r,100));const end=Date.now();fs.appendFileSync(process.argv[2],JSON.stringify({event:"end",pid:process.pid,time:end})+"\\n");await lease.release();})().catch(e=>{console.error(e);process.exitCode=1;});'
+  ].join('');
+  const children = [1, 2, 3].map(() => runChild(['-e', script, root, eventFile]));
+  const results = await Promise.all(children.map(child => child.done));
+  assert.ok(results.every(result => result.code === 0), results.map(result => result.errorOutput).join('\n'));
+  const events = fs.readFileSync(eventFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const active = new Set();
+  let maximum = 0;
+  for (const event of events.sort((a, b) => a.time - b.time || (a.event === 'end' ? -1 : 1))) {
+    if (event.event === 'start') active.add(event.pid);
+    else active.delete(event.pid);
+    maximum = Math.max(maximum, active.size);
+  }
+  assert.equal(maximum, 1);
+  assert.equal(events.length, 6);
+});
+
+test('a provider cap cannot be changed while that provider has active workers', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chaitucodes-provider-limit-change-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const firstManager = new LeaseManager({ stateDir: root, globalConcurrency: 2, pollMs: 10 });
+  const secondManager = new LeaseManager({ stateDir: root, globalConcurrency: 2, pollMs: 10 });
+  const active = await firstManager.acquireWorker(undefined, { providerId: 'gateway-y', providerConcurrency: 1 });
+  try {
+    await assert.rejects(
+      secondManager.acquireWorker(undefined, { providerId: 'gateway-y', providerConcurrency: 2 }),
+      /active workers; wait for them to finish/
+    );
+  } finally {
+    await active.release();
+  }
+  const changed = await secondManager.acquireWorker(undefined, { providerId: 'gateway-y', providerConcurrency: 2 });
+  await changed.release();
+});
+
+test('live capacity snapshot includes shared provider slots without returning lease credentials', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chaitucodes-capacity-snapshot-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const manager = new LeaseManager({ stateDir: root, globalConcurrency: 4 });
+  const lease = await manager.acquireWorker(undefined, { providerId: 'gateway-test', providerConcurrency: 2 });
+  try {
+    const snapshot = await manager.snapshot();
+    assert.equal(snapshot.globalConcurrency, 4);
+    assert.equal(snapshot.activeWorkers, 1);
+    assert.deepEqual(snapshot.providerSlots['gateway-test'], { active: 1, limit: 2 });
+    assert.equal(snapshot.providerLimits['gateway-test'], 2);
+    assert.doesNotMatch(JSON.stringify(snapshot), /token|secret|leaseId|pid/);
+  } finally {
+    await lease.release();
+  }
+});
+
 test('shared project write leases serialize writers even when global worker slots allow overlap', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chaitucodes-workspace-leases-'));
   const workspace = path.join(root, 'project');

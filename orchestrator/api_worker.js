@@ -122,6 +122,18 @@ function listFiles(rootDir, input = '.') {
 
 function createWorkspaceTools(rootDir, task, emit) {
   const readFiles = new Set();
+  const allowedPaths = Array.isArray(task.contract?.allowedPaths) ? task.contract.allowedPaths : [];
+  const isInContractScope = relative => {
+    if (!allowedPaths.length) return true;
+    const normalized = String(relative || '').replace(/\\/g, '/').replace(/\/$/, '');
+    return allowedPaths.some(scopeValue => {
+      const scope = String(scopeValue || '').replace(/\\/g, '/').replace(/\/$/, '');
+      return scope && (normalized === scope || normalized.startsWith(scope + '/') || scope.startsWith(normalized + '/'));
+    });
+  };
+  const assertInContractScope = relative => {
+    if (!isInContractScope(relative)) throw new Error('Path is outside the task contract allowedPaths.');
+  };
   let totalReadBytes = 0;
   let filesWritten = 0;
   const readOnly = task.readOnly === true || task.mode === 'plan';
@@ -130,11 +142,13 @@ function createWorkspaceTools(rootDir, task, emit) {
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Tool arguments must be a JSON object.');
     if (name === 'list_files') {
       const listing = listFiles(rootDir, typeof args.path === 'string' && args.path ? args.path : '.');
-      emit?.('output', { channel: 'tool', text: `Listed ${listing.entries.length} workspace entries${listing.truncated ? ' (truncated)' : ''}.`, agent: 'remote-model' });
+      listing.entries = listing.entries.filter(entry => isInContractScope(entry.path));
+      emit?.('output', { channel: 'tool', text: `Listed ${listing.entries.length} workspace entries${listing.truncated ? ' (truncated)' : ''}.\n`, agent: 'remote-model' });
       return JSON.stringify(listing);
     }
     if (name === 'read_file') {
       const file = safeTarget(rootDir, args.path);
+      assertInContractScope(file.relative);
       const buffer = fs.readFileSync(file.target);
       if (buffer.length > MAX_FILE_BYTES) throw new Error('File exceeds the 256 KiB remote-read limit.');
       totalReadBytes += buffer.length;
@@ -143,7 +157,7 @@ function createWorkspaceTools(rootDir, task, emit) {
       const contents = buffer.toString('utf8');
       if (redactSensitive(contents) !== contents) throw new Error('File contains credential-like material and was withheld.');
       readFiles.add(file.relative);
-      emit?.('output', { channel: 'tool', text: `Read ${file.relative} (${buffer.length} bytes).`, agent: 'remote-model' });
+      emit?.('output', { channel: 'tool', text: `Read ${file.relative} (${buffer.length} bytes).\n`, agent: 'remote-model' });
       return contents;
     }
     if (name === 'write_file') {
@@ -153,10 +167,11 @@ function createWorkspaceTools(rootDir, task, emit) {
       if (bytes > MAX_FILE_BYTES) throw new Error('File exceeds the 256 KiB write limit.');
       if (redactSensitive(args.content) !== args.content) throw new Error('Credential-like content cannot be written by remote workers.');
       const file = safeTarget(rootDir, args.path, { allowMissingFile: true });
+      assertInContractScope(file.relative);
       if (file.exists && !readFiles.has(file.relative)) throw new Error('Read the existing file during this run before replacing it.');
       fs.writeFileSync(file.target, args.content, { encoding: 'utf8', flag: 'w' });
       filesWritten += 1;
-      emit?.('output', { channel: 'tool', text: `Wrote ${file.relative} (${bytes} bytes).`, agent: 'remote-model' });
+      emit?.('output', { channel: 'tool', text: `Wrote ${file.relative} (${bytes} bytes).\n`, agent: 'remote-model' });
       return JSON.stringify({ ok: true, path: file.relative, bytes });
     }
     throw new Error('Unknown tool.');
@@ -182,6 +197,10 @@ async function runApiWorker(task, provider, workspaceDir, {
   if (!provider?.baseUrl || !provider?.modelId) return { success: false, error: 'Remote model adapter is missing its endpoint or model id.' };
   if (!provider.apiEnvKey && !provider.optionalAuth) return { success: false, error: 'Remote provider credentials are not configured.' };
   if (provider.apiEnvKey && !env[provider.apiEnvKey]) return { success: false, error: `Set ${provider.apiEnvKey} to use this provider.` };
+  const requiredTools = Array.isArray(task.contract?.requiredTools) ? task.contract.requiredTools : [];
+  const supportedTools = new Set(['list_files', 'read_file', 'write_file']);
+  const unsupportedTools = requiredTools.filter(name => !supportedTools.has(name));
+  if (unsupportedTools.length) return { success: false, error: 'This API worker cannot provide required tool(s): ' + unsupportedTools.join(', ') + '.' };
   const prompt = String(task.prompt || '');
   if (redactSensitive(prompt) !== prompt) return { success: false, error: 'Prompt contains credential-like material; it was not sent to a hosted model.' };
 
@@ -232,7 +251,7 @@ async function runApiWorker(task, provider, workspaceDir, {
         const readOnly = task.readOnly === true || task.mode === 'plan';
         if (!readOnly && !workspaceTools.getFilesWritten()) throw new Error('Edit task ended without writing a workspace file.');
         if (!output && !workspaceTools.getFilesWritten()) throw new Error('Remote worker returned neither a final response nor a file edit.');
-        return { success: true, message: 'Completed through restricted workspace tools.', output, model: lastResponseModel, usage, filesWritten: workspaceTools.getFilesWritten() };
+        return { success: true, message: 'Completed through restricted workspace tools.', output, model: lastResponseModel, usage, toolCalls, filesWritten: workspaceTools.getFilesWritten() };
       }
       toolCalls += calls.length;
       if (toolCalls > MAX_TOOL_CALLS) throw new Error(`Remote worker exceeded the ${MAX_TOOL_CALLS}-call tool limit.`);

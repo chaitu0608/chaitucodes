@@ -144,6 +144,55 @@ class LeaseManager {
     this.writeJson(file, { limit: this.globalConcurrency, updatedAt: new Date().toISOString() });
   }
 
+  providerLimitFile() {
+    return path.join(this.root, 'provider-limits.json');
+  }
+
+  readProviderLimits() {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.providerLimitFile(), 'utf8'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid provider limit map');
+      return parsed;
+    } catch (error) {
+      if (error?.code === 'ENOENT') return {};
+      throw new Error('Provider concurrency state is unreadable; refusing to start a worker.');
+    }
+  }
+
+  activeProviderWorkers(providerId) {
+    let active = 0;
+    for (const file of this.leaseFiles('worker-')) {
+      if (this.leaseIsStale(file)) continue;
+      let record;
+      try { record = JSON.parse(fs.readFileSync(path.join(this.root, file), 'utf8')); } catch {
+        throw new Error('An active worker lease is unreadable; refusing to bypass the provider concurrency limit.');
+      }
+      // Older running CLI processes did not record their provider. Treat them as
+      // ambiguous so a rolling upgrade cannot silently exceed a provider cap.
+      if (!record.providerId) {
+        throw new Error('An active worker uses an older lease format; wait for it to finish before starting provider-limited work.');
+      }
+      if (record.providerId === providerId) active += 1;
+    }
+    return active;
+  }
+
+  setProviderLimitIfSafe(providerId, providerConcurrency) {
+    const digest = createHash('sha256').update(providerId, 'utf8').digest('hex');
+    const limits = this.readProviderLimits();
+    const current = limits[digest];
+    if (current && current.providerId !== providerId) {
+      throw new Error('Provider concurrency key collision; refusing to start a worker.');
+    }
+    if (current && current.limit === providerConcurrency) return;
+    const active = this.activeProviderWorkers(providerId);
+    if (active > 0) {
+      throw new Error('Provider concurrency for ' + providerId + ' is ' + (current?.limit ?? 'unset') + ' with active workers; wait for them to finish before changing it.');
+    }
+    limits[digest] = { providerId, limit: providerConcurrency, updatedAt: new Date().toISOString() };
+    this.writeJson(this.providerLimitFile(), limits);
+  }
+
   writeJson(file, value) {
     const temporary = file + '.tmp-' + process.pid + '-' + randomUUID();
     let descriptor;
@@ -174,7 +223,9 @@ class LeaseManager {
       startedAt: new Date().toISOString(),
       kind: metadata.kind,
       missionId: metadata.missionId || null,
-      globalConcurrency: metadata.globalConcurrency || null
+      globalConcurrency: metadata.globalConcurrency || null,
+      providerId: metadata.providerId || null,
+      providerConcurrency: metadata.providerConcurrency || null
     };
     const descriptor = fs.openSync(file, 'wx', 0o600);
     try {
@@ -224,16 +275,29 @@ class LeaseManager {
     };
   }
 
-  async acquireWorker(signal) {
+  async acquireWorker(signal, { providerId = null, providerConcurrency = 2 } = {}) {
+    if (providerId !== null && (typeof providerId !== 'string' || !providerId.trim() || providerId.length > 240)) {
+      throw new Error('Provider id must be a non-empty string of at most 240 characters.');
+    }
+    if (!Number.isInteger(providerConcurrency) || providerConcurrency < 1 || providerConcurrency > 8) {
+      throw new Error('Provider concurrency must be an integer from 1 to 8.');
+    }
     while (true) {
-      if (signal?.aborted) throw signal.reason || new Error('Canceled while waiting for a global worker slot.');
+      if (signal?.aborted) throw signal.reason || new Error('Canceled while waiting for a worker slot.');
       const lease = await this.withStateLock(() => {
         this.cleanStaleLeases();
         this.setLimitIfSafe();
         const active = this.leaseFiles('worker-').filter(name => !this.leaseIsStale(name)).length;
         if (active >= this.globalConcurrency) return null;
+        if (providerId) {
+          this.setProviderLimitIfSafe(providerId, providerConcurrency);
+          if (this.activeProviderWorkers(providerId) >= providerConcurrency) return null;
+        }
         return this.createLeaseFile('worker-' + process.pid + '-' + randomUUID(), {
-          kind: 'worker', globalConcurrency: this.globalConcurrency
+          kind: 'worker',
+          globalConcurrency: this.globalConcurrency,
+          providerId,
+          providerConcurrency: providerId ? providerConcurrency : null
         });
       }, signal);
       if (lease) return lease;
@@ -280,10 +344,36 @@ class LeaseManager {
   async snapshot() {
     return this.withStateLock(() => {
       this.cleanStaleLeases();
+      const activeWorkerFiles = this.leaseFiles('worker-').filter(name => !this.leaseIsStale(name));
+      const providerCounts = new Map();
+      for (const file of activeWorkerFiles) {
+        try {
+          const record = JSON.parse(fs.readFileSync(path.join(this.root, file), 'utf8'));
+          if (typeof record.providerId === 'string' && record.providerId) {
+            providerCounts.set(record.providerId, (providerCounts.get(record.providerId) || 0) + 1);
+          }
+        } catch {}
+      }
+      let configuredLimits = {};
+      try { configuredLimits = this.readProviderLimits(); } catch {}
+      const providerSlots = {};
+      for (const [providerId, active] of providerCounts) {
+        const digest = createHash('sha256').update(providerId, 'utf8').digest('hex');
+        const limit = configuredLimits[digest]?.providerId === providerId ? configuredLimits[digest].limit : null;
+        providerSlots[providerId] = { active, limit: Number.isInteger(limit) ? limit : null };
+      }
+      const providerLimits = {};
+      for (const [digest, record] of Object.entries(configuredLimits)) {
+        if (typeof record?.providerId === 'string' && Number.isInteger(record.limit)) {
+          providerLimits[record.providerId] = record.limit;
+        }
+      }
       return {
         globalConcurrency: this.readLimit() || this.globalConcurrency,
-        activeWorkers: this.leaseFiles('worker-').filter(name => !this.leaseIsStale(name)).length,
-        activeMissions: this.leaseFiles('mission-').filter(name => !this.leaseIsStale(name)).length
+        activeWorkers: activeWorkerFiles.length,
+        activeMissions: this.leaseFiles('mission-').filter(name => !this.leaseIsStale(name)).length,
+        providerSlots,
+        providerLimits
       };
     });
   }

@@ -37,6 +37,54 @@ function safeUsage(value) {
   return Object.keys(output).length ? output : null;
 }
 
+function safeRoutingExplanation(value) {
+  if (!value || typeof value !== 'object') return null;
+  const safeId = input => safeLabel(input, 220) || null;
+  const rawCandidates = Array.isArray(value.candidates) ? value.candidates : [];
+  const selectedCandidate = rawCandidates.find(candidate => candidate.provider_id === value.selected_provider_id);
+  const boundedCandidates = rawCandidates.slice(0, selectedCandidate && !rawCandidates.slice(0, 50).some(candidate => candidate.provider_id === value.selected_provider_id) ? 49 : 50);
+  if (selectedCandidate && !boundedCandidates.some(candidate => candidate.provider_id === value.selected_provider_id)) boundedCandidates.push(selectedCandidate);
+  const candidates = boundedCandidates.map(candidate => ({
+    provider_id: safeId(candidate.provider_id),
+    status: safeLabel(candidate.status, 40) || 'unknown',
+    inference_state: safeLabel(candidate.inference_state, 40) || 'untested',
+    cost_class: safeLabel(candidate.cost_class, 40) || 'unknown',
+    preference_priority: ['P0', 'P1', 'P2'].includes(candidate.preference_priority) ? candidate.preference_priority : null,
+    planned_load: Number.isInteger(candidate.planned_load) && candidate.planned_load >= 0 ? candidate.planned_load : 0,
+    eligible: candidate.eligible === true,
+    filter_reasons: Array.isArray(candidate.filter_reasons) ? candidate.filter_reasons.slice(0, 12).map(reason => safeLabel(reason, 80)) : []
+  }));
+  return {
+    required_capability: safeLabel(value.required_capability, 80),
+    budget_mode: ['configured-account', 'no-new-api-billing', 'free-only'].includes(value.budget_mode) ? value.budget_mode : 'unknown',
+    confidential: value.confidential === true,
+    remote_workers_allowed: value.remote_workers_allowed === true,
+    candidates_considered: Number.isInteger(value.candidates_considered) ? Math.max(0, Math.min(100000, value.candidates_considered)) : candidates.length,
+    candidate_assessment_truncated: value.candidate_assessment_truncated === true,
+    selected_provider_id: safeId(value.selected_provider_id),
+    selection_reason: safeLabel(value.selection_reason, 100),
+    evidence_confidence: safeLabel(value.evidence_confidence, 60),
+    candidates
+  };
+}
+
+function safeTaskContract(value) {
+  if (!value || typeof value !== 'object') return null;
+  const strings = (items, max, count) => Array.isArray(items) ? items.map(item => safeLabel(item, max)).filter(Boolean).slice(0, count) : [];
+  const paths = strings(value.allowedPaths, 240, 64).filter(item => !item.startsWith('/') && !/^[a-zA-Z]:/.test(item) && !item.split(/[\\/]/).includes('..'));
+  const schema = typeof value.outputSchema === 'string' ? safeLabel(value.outputSchema, 120) : value.outputSchema && typeof value.outputSchema === 'object' && ['object', 'array', 'string', 'number', 'boolean'].includes(value.outputSchema.type) ? { type: value.outputSchema.type } : 'summary';
+  return {
+    inputArtifacts: strings(value.inputArtifacts, 160, 32), dependencyIds: strings(value.dependencyIds, 120, 64), outputSchema: schema,
+    acceptanceCriteria: strings(value.acceptanceCriteria, 300, 8),
+    privacyClass: ['local-only', 'project-policy', 'remote-allowed', 'unknown'].includes(value.privacyClass) ? value.privacyClass : 'unknown',
+    allowedPaths: paths, requiredTools: strings(value.requiredTools, 40, 8),
+    sideEffectRisk: ['none', 'workspace_write', 'external_unknown', 'irreversible'].includes(value.sideEffectRisk) ? value.sideEffectRisk : 'unknown',
+    timeoutMs: Number.isInteger(value.timeoutMs) && value.timeoutMs >= 10000 && value.timeoutMs <= 20 * 60 * 1000 ? value.timeoutMs : null,
+    maxRetries: Number.isInteger(value.maxRetries) ? Math.max(0, Math.min(3, value.maxRetries)) : 0,
+    fileOwnershipDomains: strings(value.fileOwnershipDomains, 180, 16), evidenceStatus: safeLabel(value.evidenceStatus, 50) || 'unknown'
+  };
+}
+
 function serializeTask(task, { persistPrompts = false } = {}) {
   const prompt = typeof task.prompt === 'string' ? task.prompt : '';
   const redactedPrompt = redactSensitive(prompt);
@@ -57,7 +105,10 @@ function serializeTask(task, { persistPrompts = false } = {}) {
     outputHash: typeof task.result.output === 'string' ? hashText(task.result.output) : null,
     outputBytes: typeof task.result.output === 'string' ? Buffer.byteLength(task.result.output, 'utf8') : null,
     workspacePath: safeLabel(task.result.workspacePath, 2048) || null,
+    baseWorkspacePath: safeLabel(task.result.baseWorkspacePath, 2048) || null,
+    baseWorkspaceHash: safeLabel(task.result.baseWorkspaceHash, 128) || null,
     workspaceHash: safeLabel(task.result.workspaceHash, 128) || null,
+    changedFiles: Array.isArray(task.result.changedFiles) ? task.result.changedFiles.slice(0, 500).map(file => safeLabel(file, 512)).filter(Boolean) : [],
     changed: task.result.changed === true
   } : null;
 
@@ -70,6 +121,8 @@ function serializeTask(task, { persistPrompts = false } = {}) {
     dependencies: Array.isArray(task.dependencies) ? task.dependencies.map(id => safeLabel(id, 120)) : [],
     agent: safeLabel(task.agent, 120) || null,
     routingReason: safeLabel(task.routingReason, 240),
+    routingExplanation: safeRoutingExplanation(task.routingExplanation),
+    contract: safeTaskContract(task.contract),
     status: durableStatus(task.status),
     attempts,
     startedAt: task.startedAt || null,
@@ -120,6 +173,7 @@ class MissionStore {
         allowFreeApi: options.allowFreeApi === true && options.confidential !== true,
         concurrency: Number.isInteger(options.concurrency) ? options.concurrency : 3,
         globalConcurrency: Number.isInteger(options.globalConcurrency) ? options.globalConcurrency : 8,
+        providerConcurrency: Number.isInteger(options.providerConcurrency) ? options.providerConcurrency : 2,
         isolatedWorkers: options.isolatedWorkers === true,
         persistPrompts: options.persistPrompts === true
       },
@@ -237,4 +291,4 @@ class MissionStore {
   }
 }
 
-module.exports = { MissionStore, serializeTask, durableStatus, hashText, validMissionId };
+module.exports = { MissionStore, serializeTask, durableStatus, hashText, safeRoutingExplanation, safeTaskContract, validMissionId };

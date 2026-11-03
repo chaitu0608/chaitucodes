@@ -45,6 +45,14 @@ test('mission checkpoints omit prompts by default and recover running work as in
   assert.equal(recovered.tasks[0].attempts[0].status, 'INTERRUPTED');
 });
 
+test('mission state saves the provider concurrency cap for safe resume', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chaitucodes-provider-cap-state-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { store, mission } = fixture(root, { providerConcurrency: 3 });
+  const saved = store.load(mission.id, { recoverInterrupted: false });
+  assert.equal(saved.options.providerConcurrency, 3);
+});
+
 test('opt-in prompt persistence stores ordinary prompts and still withholds credential-like prompts', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chaitucodes-persist-prompts-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -62,6 +70,31 @@ test('opt-in prompt persistence stores ordinary prompts and still withholds cred
   assert.equal(data.includes(testCredential), false);
   assert.equal(mission.tasks[0].promptStored, true);
   assert.equal(mission.tasks[1].promptStored, false);
+});
+
+test('mission state persists only safe changed-file names for isolated review results', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chaitucodes-review-artifacts-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { store, mission, task } = fixture(root);
+  store.checkpointTask(mission, {
+    ...task,
+    status: 'SUCCEEDED',
+    attempts: [],
+    result: {
+      success: true,
+      output: 'private worker response',
+      workspacePath: path.join(root, 'worker'),
+      baseWorkspacePath: path.join(root, 'base'),
+      baseWorkspaceHash: 'fixture-base-hash',
+      workspaceHash: 'fixture-hash',
+      changedFiles: ['src/app.js']
+    }
+  });
+  const saved = store.load(mission.id, { recoverInterrupted: false });
+  assert.deepEqual(saved.tasks[0].result.changedFiles, ['src/app.js']);
+  assert.equal(saved.tasks[0].result.baseWorkspacePath, path.join(root, 'base'));
+  assert.equal(saved.tasks[0].result.baseWorkspaceHash, 'fixture-base-hash');
+  assert.equal(fs.readFileSync(store.fileFor(mission.id), 'utf8').includes('private worker response'), false);
 });
 
 test('failed atomic checkpoint leaves the previous mission file intact and removes its temp file', t => {

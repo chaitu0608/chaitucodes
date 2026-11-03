@@ -36,9 +36,14 @@ function validateGraph(tasks) {
 }
 
 class DAGScheduler extends EventEmitter {
-  constructor({ concurrency = 3, maxConcurrentWrites = 1, defaultTimeoutMs = 10 * 60 * 1000, allowConcurrentWrites = false } = {}) {
+  constructor({ concurrency = 3, providerConcurrency = 8, providerKeyForAgent = null, maxConcurrentWrites = 1, defaultTimeoutMs = 10 * 60 * 1000, allowConcurrentWrites = false } = {}) {
     super();
     this.concurrency = Math.max(1, Math.floor(concurrency));
+    if (!Number.isInteger(providerConcurrency) || providerConcurrency < 1 || providerConcurrency > 8) {
+      throw new Error('Provider concurrency must be an integer from 1 to 8.');
+    }
+    this.providerConcurrency = providerConcurrency;
+    this.providerKeyForAgent = typeof providerKeyForAgent === 'function' ? providerKeyForAgent : null;
     this.maxConcurrentWrites = Math.max(1, Math.floor(maxConcurrentWrites));
     this.defaultTimeoutMs = defaultTimeoutMs;
     this.allowConcurrentWrites = allowConcurrentWrites === true;
@@ -238,18 +243,36 @@ class DAGScheduler extends EventEmitter {
         .map(id => this.tasks.get(id))
         .filter(Boolean);
       let activeWrites = activeTasks.filter(activeTask => activeTask.readOnly !== true).length;
+      const activeByProvider = new Map();
+      for (const activeTask of activeTasks) {
+        const providerKey = this._providerKey(activeTask);
+        activeByProvider.set(providerKey, (activeByProvider.get(providerKey) || 0) + 1);
+      }
       const ready = [...this.tasks.values()].filter(task => task.status === 'QUEUED' &&
         task.dependencies.map(id => this.tasks.get(id)).every(dependency => dependency.status === 'SUCCEEDED'));
       ready.sort((a, b) => Number(b.readOnly === true) - Number(a.readOnly === true));
       for (const task of ready) {
         if (this.active.size >= this.concurrency) break;
+        const providerKey = this._providerKey(task);
+        if ((activeByProvider.get(providerKey) || 0) >= this.providerConcurrency) continue;
         if (task.readOnly === true && activeWrites > 0 && !this.allowConcurrentWrites) continue;
         if (task.readOnly !== true && (activeWrites >= this.maxConcurrentWrites || (!this.allowConcurrentWrites && this.active.size > 0))) continue;
         this._launch(task);
+        activeByProvider.set(providerKey, (activeByProvider.get(providerKey) || 0) + 1);
         if (task.readOnly !== true) activeWrites += 1;
       }
     }
     this._finishIfSettled();
+  }
+
+  _providerKey(task) {
+    const agent = task?.agent || 'unassigned';
+    try {
+      const resolved = this.providerKeyForAgent?.(agent, task);
+      return typeof resolved === 'string' && resolved ? resolved : agent;
+    } catch {
+      return agent;
+    }
   }
 
   _blockFailedDependents() {

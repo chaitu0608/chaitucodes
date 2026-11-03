@@ -11,7 +11,8 @@ const { OrchestrationEngine } = require('../../orchestrator/engine');
 const fakeProvider = {
   id: 'fake-local', label: 'Deterministic local worker', status: 'ready',
   configured: true, mode: 'cli', costClass: 'local', orchestratable: true,
-  capabilities: ['code', 'review', 'testing', 'docs']
+  capabilities: ['code', 'review', 'testing', 'docs'],
+  toolCapabilities: ['list_files', 'read_file', 'write_file', 'local_test_runner']
 };
 
 test('resume runs only queued work, preserves completed results, and never repeats interrupted side effects', async t => {
@@ -31,7 +32,7 @@ test('resume runs only queued work, preserves completed results, and never repea
   ];
   const mission = store.create({
     workspace, prompt, plan: { planning: { source: 'test' }, tasks },
-    options: { globalConcurrency: 2, persistPrompts: true }
+    options: { globalConcurrency: 2, providerConcurrency: 3, persistPrompts: true }
   });
   store.checkpointTask(mission, {
     ...tasks[0], status: 'SUCCEEDED',
@@ -67,6 +68,7 @@ test('resume runs only queued work, preserves completed results, and never repea
   const saved = store.load(mission.id);
   assert.equal(saved.tasks.find(task => task.id === 'completed').status, 'COMPLETED');
   assert.equal(saved.tasks.find(task => task.id === 'interrupted').status, 'INTERRUPTED');
+  assert.equal(saved.options.providerConcurrency, 3, 'resume keeps the saved cap when no override is supplied');
   const persisted = fs.readFileSync(store.fileFor(mission.id), 'utf8');
   assert.equal(persisted.includes('sensitive result text must not be stored'), false);
 });

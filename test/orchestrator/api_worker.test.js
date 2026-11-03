@@ -18,6 +18,7 @@ test('API worker reads and edits through bounded workspace tools only', async t 
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const requests = [];
   let callIndex = 0;
+  const outputEvents = [];
   const responses = [
     { role: 'assistant', tool_calls: [{ id: 'r1', type: 'function', function: { name: 'read_file', arguments: JSON.stringify({ path: 'src/entry.js' }) } }] },
     { role: 'assistant', tool_calls: [{ id: 'w1', type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: 'src/entry.js', content: 'export const version = 2;\n' }) } }] },
@@ -30,11 +31,15 @@ test('API worker reads and edits through bounded workspace tools only', async t 
     fetchImpl: async (url, options) => {
       requests.push({ url, options, body: JSON.parse(options.body) });
       return completion(responses[callIndex++], 'provider/actual-model');
-    }
+    },
+    emit: (type, payload) => { if (type === 'output') outputEvents.push(payload); }
   });
   assert.equal(result.success, true);
   assert.equal(result.model, 'provider/actual-model');
   assert.equal(result.filesWritten, 1);
+  assert.equal(result.toolCalls, 2);
+  assert.equal(outputEvents.length, 2);
+  assert.ok(outputEvents.every(event => event.text.endsWith('\n')), 'tool events must be complete lines so Mission Control can display them');
   assert.equal(fs.readFileSync(path.join(root, 'src', 'entry.js'), 'utf8'), 'export const version = 2;\n');
   assert.equal(requests.length, 3);
   assert.equal(requests[0].url, 'https://gateway.example/v1/chat/completions');
@@ -102,4 +107,37 @@ test('existing files must be read in this run before an API worker can replace t
   await tools.invoke('read_file', { path: 'existing.txt' });
   await tools.invoke('write_file', { path: 'existing.txt', content: 'after' });
   assert.equal(fs.readFileSync(path.join(root, 'existing.txt'), 'utf8'), 'after');
+});
+
+test('API worker task contracts enforce file scopes and reject unavailable required tools before network', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chaitucodes-api-contract-'));
+  fs.mkdirSync(path.join(root, 'src'));
+  fs.mkdirSync(path.join(root, 'docs'));
+  fs.writeFileSync(path.join(root, 'src', 'allowed.js'), 'export const okay = true;');
+  fs.writeFileSync(path.join(root, 'docs', 'private.md'), 'out of contract');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const tools = createWorkspaceTools(root, {
+    mode: 'edit',
+    contract: { allowedPaths: ['src'] }
+  });
+  const listing = JSON.parse(await tools.invoke('list_files', { path: '.' }));
+  assert.deepEqual(listing.entries.map(entry => entry.path), ['src/', 'src/allowed.js']);
+  await assert.rejects(tools.invoke('read_file', { path: 'docs/private.md' }), /outside the task contract/);
+  await assert.rejects(tools.invoke('write_file', { path: 'docs/new.md', content: 'denied' }), /outside the task contract/);
+  await tools.invoke('read_file', { path: 'src/allowed.js' });
+  await tools.invoke('write_file', { path: 'src/new.js', content: 'export const okay = true;' });
+
+  let called = false;
+  const blocked = await runApiWorker({
+    prompt: 'Run a local test.', mode: 'edit',
+    contract: { requiredTools: ['local_test_runner'] }
+  }, {
+    kind: 'api-model', baseUrl: 'https://gateway.example/v1', modelId: 'sample/model', apiEnvKey: 'TEST_API_KEY'
+  }, root, {
+    env: { TEST_API_KEY: 'hidden' },
+    fetchImpl: async () => { called = true; }
+  });
+  assert.equal(called, false);
+  assert.equal(blocked.success, false);
+  assert.match(blocked.error, /cannot provide required tool/);
 });
